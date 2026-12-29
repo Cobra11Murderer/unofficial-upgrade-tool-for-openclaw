@@ -1950,7 +1950,8 @@ function Update-SecurityInfo([string]$Installed, [string]$Latest = '', [string]$
     $clean = { param([string]$t) $t = ($t -replace '[\x00-\x20\x7f]+', ' ').Trim(); if ($t.Length -gt 160) { $t.Substring(0, 157) + '...' } else { $t } }
     $level = { param([string]$s) $(if ($s -eq 'moderate') { 'medium' } elseif ($s -in 'critical', 'high', 'medium', 'low') { $s.ToLower() } else { 'unrated' }) }
     $id = { param([string]$s) $(if ($s -match 'GHSA(-[0-9a-z]{4}){3}') { $Matches[0] } else { '' }) }
-    $json = { param($Task) $j = $Task.Result | ConvertFrom-Json; @($j | ForEach-Object { $_ }) }   # Windows PowerShell hands over a list as one thing
+    # Not .Result: when a list couldn't be reached, PowerShell takes that for an empty answer, and its holes were forgotten.
+    $json = { param($Task) $j = $Task.GetAwaiter().GetResult() | ConvertFrom-Json; @($j | ForEach-Object { $_ }) }   # Windows PowerShell hands over a list as one thing
     $web = $null
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; Add-Type -AssemblyName System.Net.Http
@@ -1976,8 +1977,8 @@ function Update-SecurityInfo([string]$Installed, [string]$Latest = '', [string]$
             $from += 'github'
         } catch {}
         try {
-            $r = $atNpm.Result; if (-not $r.IsSuccessStatusCode) { throw "npm: $($r.StatusCode)" }
-            foreach ($p in @(($r.Content.ReadAsStringAsync().Result | ConvertFrom-Json).PSObject.Properties)) {
+            $r = $atNpm.GetAwaiter().GetResult(); if (-not $r.IsSuccessStatusCode) { throw "npm: $($r.StatusCode)" }
+            foreach ($p in @(($r.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json).PSObject.Properties)) {
                 foreach ($a in @($p.Value | Where-Object { $_ })) {
                     $g = & $id "$($a.url)"; if (-not $g -or -not $ask.Contains($p.Name) -or $new["$g $($p.Name)"]) { continue }
                     $fix = $(if ("$($a.vulnerable_versions)" -match '<\s*(\d+\.\d+[0-9A-Za-z.\-]*)\s*$') { $Matches[1] } else { '' })

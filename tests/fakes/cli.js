@@ -1,6 +1,6 @@
 // A stand-in for the openclaw command: the parts the tool uses, with the real one's output shapes.
 // FAKE_DOCTOR=migrate: doctor gives the agent's database the format the installed version knows.
-// FAKE_MODE makes "backup create" fail ("fail") or write a damaged backup (see make-backup.js).
+// FAKE_MODE makes "backup create" fail ("fail"), never end ("hang") or write a damaged backup (see make-backup.js).
 const fs = require('fs'), path = require('path'), { spawnSync } = require('child_process');
 const installed = () => { try { return JSON.parse(fs.readFileSync(path.join(process.env.APPDATA, 'npm', 'node_modules', 'openclaw', 'package.json'), 'utf8')); } catch { return {}; } };
 const a = process.argv.slice(2), mode = process.env.FAKE_MODE || '', mode2 = process.env.FAKE_DOCTOR || '';
@@ -10,6 +10,10 @@ if (a[0] === 'backup' && a[1] === 'create') {
   // With a slow doctor the backup takes its time too: steps under a second aren't listed in the tool's summary.
   if (mode2 === 'slow') Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1500);
   if (mode === 'fail') { console.log(JSON.stringify({ ok: false, error: { type: 'cli_error', message: 'Invalid config at C:\\x\\openclaw.json: "unexpected" token' } }, null, 2)); process.exit(1); }
+  if (mode === 'hang') {
+    const half = path.join(a[a.indexOf('--output') + 1], '.openclaw-backup-publish-0000-test'); fs.mkdirSync(half, { recursive: true }); fs.writeFileSync(path.join(half, 'archive.tar.gz.tmp'), 'half');
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000);
+  }
   const p2 = n => String(n).padStart(2, '0'), d = new Date();
   const stamp = `${d.getFullYear()}-${p2(d.getMonth() + 1)}-${p2(d.getDate())}T${p2(d.getHours())}-${p2(d.getMinutes())}-${p2(d.getSeconds())}.${String(d.getMilliseconds()).padStart(3, '0')}-06-00`;
   const r = spawnSync(process.execPath, ['--no-warnings', path.join(__dirname, 'make-backup.js'), process.env.USERPROFILE, a[a.indexOf('--output') + 1], stamp, installed().version || '2026.12.16', mode], { encoding: 'utf8' });

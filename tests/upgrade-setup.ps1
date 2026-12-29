@@ -15,5 +15,5 @@ $changes = @(@('$l.Port -eq 18789', "`$l.Port -eq $port"), @('-LocalPort 18789',
 foreach ($r in $changes) { if (-not $text.Contains($r[0])) { throw "the upgrade job doesn't contain $($r[0])" }; $text = $text.Replace($r[0], $r[1]) }
 $text = Add-DirectStart $text $h
 # When each line came in is in $script:when (Invoke-Job).
-function Upgrade([string]$To) { Invoke-Job $text @($To, $task, $b, $false) }
+function Upgrade([string]$To, $Ask = $null, [scriptblock]$On = $null) { Invoke-Job $text @($To, $task, $b, $false, $Ask) $On }
 $watched = { (Get-ScheduledTask -TaskName $dog).State -ne 'Disabled' }

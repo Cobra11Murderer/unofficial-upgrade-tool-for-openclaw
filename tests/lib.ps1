@@ -93,11 +93,12 @@ function New-TestTask([string]$Name, [string]$Exe = 'cmd.exe', [string]$Argument
     Register-ScheduledTask -TaskName $Name -Action (New-ScheduledTaskAction -Execute $Exe -Argument $Arguments) -Force | Out-Null
 }
 # One of the tool's jobs in a runspace of its own, as the tool does it. Each line with the second it came in.
-function Invoke-Job([string]$Text, [object[]]$With) {
+# $On: called with each line as it comes, to answer what the job asks.
+function Invoke-Job([string]$Text, [object[]]$With, [scriptblock]$On) {
     $ps = [powershell]::Create(); [void]$ps.AddScript($Text); foreach ($a in $With) { [void]$ps.AddArgument($a) }
     $o = New-Object 'System.Management.Automation.PSDataCollection[psobject]'; $in = New-Object 'System.Management.Automation.PSDataCollection[psobject]'; $in.Complete()
     $at = [Diagnostics.Stopwatch]::StartNew(); $run = $ps.BeginInvoke($in, $o); $script:when = @{}; $n = 0
-    while (-not $run.IsCompleted -or $n -lt $o.Count) { while ($n -lt $o.Count) { $script:when["$($o[$n])"] = $at.Elapsed.TotalSeconds; $n++ }; Start-Sleep -Milliseconds 100; if ($at.Elapsed.TotalSeconds -gt 500) { $ps.Stop(); throw "the upgrade job hung: $(@($o) -join ' / ')" } }
+    while (-not $run.IsCompleted -or $n -lt $o.Count) { while ($n -lt $o.Count) { $script:when["$($o[$n])"] = $at.Elapsed.TotalSeconds; if ($On) { & $On "$($o[$n])" }; $n++ }; Start-Sleep -Milliseconds 100; if ($at.Elapsed.TotalSeconds -gt 500) { $ps.Stop(); throw "the upgrade job hung: $(@($o) -join ' / ')" } }
     try { $ps.EndInvoke($run) } catch { "$($_.Exception.Message)" }; $errs = @($ps.Streams.Error | ForEach-Object { "ERROR $_" }); $ps.Dispose(); (@($o | ForEach-Object { "$_" }) + $errs) -join "`n"
 }
 function Save-Json($Value, [string]$Path) { ConvertTo-Json -InputObject $Value -Depth 8 | Set-Content -LiteralPath $Path -Encoding UTF8 }

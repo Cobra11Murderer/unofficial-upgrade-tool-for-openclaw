@@ -33,6 +33,13 @@ function Send-Esc($f) { $c = $f; while ($c.ActiveControl) { $c = $c.ActiveContro
 $tw = @{ Last = (Get-Date); Esc = 0; List = @($env:OCUT_WINDOWS -split ' ;; ' | ForEach-Object { ($_ -split ' :: ')[0] }); Do = @($env:OCUT_WINDOWS -split ' ;; ' | ForEach-Object { ($_ -split ' :: ')[1] }); Steps = 0; At = -1; Wait = 6; Form = $null; Since = $null; Small = $false; New = [bool]$env:OCUT_NEW_PC; Clicked = $false }
 $tw.Home = "$PSScriptRoot\home"; $tw.Answer = $false; $tw.Step = 0; $realBox = ${function:Show-MessageBox}
 function Show-MessageBox([object[]]$a) { if ($tw.Answer) { $s = @($a | Where-Object { $_ -isnot [System.Windows.Forms.Form] }); Log "BOX $($s[0] -replace '\s+', ' ') [$($s[2])]"; return [System.Windows.Forms.DialogResult]$(if ("$($s[2])" -like 'Yes*') { 'Yes' } else { 'OK' }) }; & $realBox $a }
+# A job that asks how to go on without a backup, as the upgrade's does, through the main window's own timer. With $Late it stops waiting by itself.
+function Show-TrayBalloon([string]$title, [string]$text, $icon) { Log "BALLOON $title | $text" }
+function Start-AskingJob([string]$Kind, [string]$Why, [bool]$Late) {
+    $script:jobKind = $Kind; $script:jobTarget = '2026.12.21'; $script:jobFrom = '2026.12.19'; $script:jobAuto = $false; $script:jobResult = $null; $script:jobWhy = ''; $lblStatus.Text = 'Upgrading...'; $script:jobAsk = [hashtable]::Synchronized(@{ Answer = '' })
+    $script:bgRun = Start-BackgroundScript -ScriptText 'param($Ask, $Why, $Late) "__ASK__:$Why"; for ($i = 0; -not $Ask.Answer -and -not ($Late -and $i -gt 80); $i++) { Start-Sleep -Milliseconds 100 }; if ($Ask.Answer) { "__RESULT__:CANCEL" } else { "__ASK__:"; "FAILED: nobody said how to go on. Nothing was changed"; "__RESULT__:FAIL" }' -ArgumentList @($script:jobAsk, $Why, $Late)
+    $script:timer.Start()
+}
 $testTimer = New-Object System.Windows.Forms.Timer; $testTimer.Interval = 200
 $testTimer.Add_Tick({
   # Nothing in the window's own thread may take long: it stands still meanwhile.
@@ -44,6 +51,7 @@ $testTimer.Add_Tick({
     $name = $tw.List[$tw.At]
     if (-not $tw.Since) { $tw.Since = Get-Date; $tw.Form = $null; $tw.Small = $false; [void]$form.BeginInvoke([Action]{ try { & ([scriptblock]::Create($tw.Do[$tw.At])) } catch { Log "WINDOW $($tw.List[$tw.At]): ERROR $($_.Exception.Message)" } }); $tw.Wait = 2; return }
     $d = @([System.Windows.Forms.Application]::OpenForms | Where-Object { $_ -ne $form -and $_.Visible })[-1]; $sec = ((Get-Date) - $tw.Since).TotalSeconds
+    if (-not $d -and $tw.Esc -and $name -like 'NoBackup*') { if ($script:bgRun -and $sec -lt 60) { return }; Log "ASKED $name $($lblStatus.Text) ## $($script:jobAsk.Answer) ## $($script:bgRun)" }
     if (-not $d -and $tw.Esc) { Log "WINDOW ${name}: done"; $tw.Esc = 0; $tw.At++; $tw.Since = $null; $tw.Wait = 1; return }
     if (-not $d) { if ($sec -gt 20) { Log "WINDOW ${name}: ERROR never opened"; $tw.At++; $tw.Since = $null }; return }
     $busy = @(Get-AllControls $d | Where-Object { $_.Visible -and $_ -isnot [System.Windows.Forms.Button] -and $_.Text -match '(?m)^\s*(Working it out|Loading|Reading|Checking|Looking|Asking|Running)\b[^\r\n]*\.\.\.(\s|$)|\.\.\.(still checking|running)|-- checking\.\.\.' }).Count
@@ -91,6 +99,7 @@ $testTimer.Add_Tick({
         $room = Get-ScreenRoom; if ($d.Height -gt $room.Height) { Log "WINDOW ${name}: $($d.Height) pixels high, on a screen with $($room.Height)" }
         if ($d.MinimumSize.Width) { $d.Size = $d.MinimumSize; $tw.Wait = 1; return }
     } elseif ($d.MinimumSize.Width) { foreach ($x in @(Get-Misfits $d)) { Log "WINDOW ${name} at its smallest: $x" }; Save-Shot $d ($name + '-small') }
+    if ($name -eq 'NoBackupLate') { $tw.Esc = (Get-Date).AddSeconds(20); return }   # closes by itself
     $tw.Esc = (Get-Date).AddSeconds(3); Send-Esc $d
   } catch { Log "WINDOW $($tw.List[$tw.At]): ERROR $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))"; $tw.At++; $tw.Since = $null }
   finally { $tw.Last = Get-Date }
@@ -159,6 +168,8 @@ public static class HiddenDesktop {
 
     $windows = [ordered]@{ Uptime = 'Show-UptimeHistory'; Digests = 'Show-DigestViewer'; Results = 'Show-UpgradeImpact'; Notes = 'Show-DoctorNotes'; Freezes = 'Show-FreezeCauses'; PluginTimes = 'Show-PluginTimes'; Diagnose = 'Show-DiagnoseDialog'; Security = "Show-DiagnoseDialog 'security'"; Report = 'Show-UpstreamReport'
         Issues = 'Show-WatchedIssues'; AddIssue = 'Read-IssueNumber $form'; Config = 'if (@(Show-ConfigHistory).Count) { throw "it asks for a restart" }'; Memory = 'if (@(Show-GatewayMemory).Count) { throw "it asks for a restart" }'
+        NoBackup = "Start-AskingJob 'upgrade' 'it wasn''t done after 30 minutes. This PC may be too busy for it right now' `$false"
+        NoBackupLate = "Start-AskingJob 'rollback' 'the archive at C:\Users\somebody\OpenClawBackups can''t be written because there isn''t enough space left on that drive for all of the workspaces, chats and also the da' `$true"
         PutBack = '$was = $env:USERPROFILE; $env:USERPROFILE = $tw.Home; try { [void](Show-ConfigHistory) } finally { $env:USERPROFILE = $was }'; QuickSetup = 'Show-QuickSetup'; Tour = 'Show-Tour'; Backups = 'Show-Backups'; Settings = 'Show-SettingsDialog'; LiveLog = 'Show-LiveLogViewer'; Crashes = 'Show-CrashViewer'; Node = 'Show-NodeUpdate'
         Preflight = "Show-PreflightDialog '2026.12.20' 'Upgrade'"; Rollback = "Show-RollbackDialog 'Current version: OpenClaw 2026.12.19'"
         Restore = "Confirm-Restore `$form ([pscustomobject]@{ At = (Get-Date).AddDays(-3); Kind = ''; Tested = `$false; Detail = 'its database of the main agent is damaged'; Path = 'x'; Workspace = @() })"
@@ -218,6 +229,7 @@ public static class HiddenDesktop {
         $row = @($log | Where-Object { $_ -match '  CONFIG ' })[0]; Check "Config History says what changed, what's wrong, and offers the one before$on" ($row -match 'In use now\. typo' -and $row -match 'gateway\.port, gateway\.bind, plugins' -and $row -match 'by hand|own copy' -and $row -match "OpenClaw can't use them as they are: Unrecognized key" -and $row -match 'Putting it back would change: plugins: added typo: removed \(was 1\)' -and $row -match '## True$') "$row"
         $row = @($log | Where-Object { $_ -match '  (PUTBACK|BOX) ' }) -join ' // '; Check "and it goes back in with two clicks$on" ($row -match 'BOX Put back .* This changes: - gateway\.port: from 3 to 2 - typo: removed \(was 1\) .*\[OKCancel\]' -and $row -match 'BOX The settings from .* are back\. The gateway takes them over by itself' -and $row -match 'PUTBACK \{ "gateway": \{ "port": 2 \} \} ## put back from here: In use now\. gateway\.port, typo ;; by hand, or a program: gateway\.port, typo ;; ' -and $row -match '## OpenClaw is happy with the ones in use\.$') "$row"
         $row = @($log | Where-Object { $_ -match '  MEMORY ' })[0]; Check "Gateway Memory shows both gateways, and that one grows$on" ($row -match 'The gateway uses 2\.[56] GB of memory: grows by 4\d\d MB a day' -and $row -match ';; .* \| 939 MB \| .* \| steady') "$row"
+        $row = @($log | Where-Object { $_ -match '  ASKED ' }) -join ' / '; Check "no backup: Cancel ends the upgrade, and a question that waited too long closes by itself$on" ($row -match 'ASKED NoBackup Upgrade cancelled\. Nothing was changed\. ## stop ##  / .*ASKED NoBackupLate Rollback failed -- see log\. ## \w* ## $') "$row"
         $row = @($log | Where-Object { $_ -match '  LINK ' }) -join ' / '; $url = [regex]::Match([IO.File]::ReadAllText("$Repo\README.md"), '\((https://www\.paypal\.com/donate/[^)]+)\)').Groups[1].Value; Check "Donate opens the page that the README links to$on" ($url -and $row -match "  LINK $([regex]::Escape($url))$") "$row"
         $row = @($log | Where-Object { $_ -match '  THEME ' })[0]; Check "closing the settings without saving keeps the theme from before$on" ($row -match $(if ($r.Screen -eq 'small') { 'OpenClaw/True$' } else { 'Slate and teal/False$' })) "$row"
         $row = @($log | Where-Object { $_ -match '  NOTES: ' })[0]; Check "a note can be hidden and shown again$on" ($row -match "NOTES: 1 left after hiding one, 3 with it, 'Show It Again', then 2$") "$row"

@@ -307,6 +307,8 @@ try {
     try {
         if ((Test-Path -LiteralPath $BackupDir) -and -not (Test-Path -LiteralPath $BackupDir -PathType Container)) { throw "$BackupDir is a file, not a folder" }
         New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
+        # Half an archive each, from backups that were cut off.
+        Get-ChildItem -LiteralPath $BackupDir -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -lt $start.AddDays(-1) -and $_.LastWriteTime -lt $start.AddDays(-1) } | ForEach-Object { & cmd.exe /d /c rd /s /q "\\?\$($_.FullName)" 2>$null | Out-Null }
         # A backup needs room for itself and, while it's checked, for its unpacked contents.
         $last = @(Get-Backups $BackupDir)[0]
         $need = [math]::Max(2GB, $(if ($last) { $last.Length * 8 } else { 0 }))

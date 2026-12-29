@@ -10,12 +10,15 @@ Invoke-Tests {
     function Why($o) { "$(@($o -match "can't be restored|FAILED")[0])" }
     foreach ($d in 1, 2, 3) { $p = New-Backup "2026-01-0${d}T04-00-00.000-06-00"; (Get-Item -LiteralPath $p).LastWriteTime = [datetime]"2026-01-0$d 04:00" }
     Set-Content "$b\my own notes.txt" 'x'; Set-Content "$nas\holiday.jpg" 'x'
+    # Two backups that were cut off, one of them just now: that one may still be at work.
+    foreach ($d in 3, 0) { $p = New-Item -ItemType Directory "$b\.openclaw-backup-publish-$d"; Set-Content "$($p.FullName)\archive.tar.gz.tmp" 'half'; $p.CreationTime = $p.LastWriteTime = (Get-Date).AddDays(-$d) }
 
     Settings @{ enabled = $true; keep = 3; test = $true; copyTo = $nas }; $o = Run
     Check 'made, tested, copied, oldest deleted' ($o[-1] -eq '__BACKUP__:ok' -and (Names $b).Count -eq 3 -and (Names $nas).Count -eq 3 -and -not (Test-Path "$b\2026-01-01*")) "$($o -join ' / ')"
     Check 'an OpenClaw that may not know the option is not given it' ((Get-Content "$h\backup-args.txt") -notmatch 'exclude')
     Check 'every database opened' ("$o" -match '\d+ files unpacked, 2 of 2 databases opened')
     Check 'other files left alone' ((Test-Path "$b\my own notes.txt") -and (Test-Path "$nas\holiday.jpg"))
+    Check "what a backup that was cut off left behind goes after a day" (-not (Test-Path -LiteralPath "$b\.openclaw-backup-publish-3") -and (Test-Path -LiteralPath "$b\.openclaw-backup-publish-0\archive.tar.gz.tmp"))
     Rename-Item $nas 'nas-off'; Start-Sleep 1; $o = Run
     Check 'second folder offline: backup kept, copy reported' ($o[-1] -eq '__BACKUP__:copyfail' -and (Status).lastOk -and (Status).copyOk -eq $false -and -not (Status).error) (Status).copyError
     Rename-Item "$Root\nas-off" 'nas'; Start-Sleep 1; $o = Run

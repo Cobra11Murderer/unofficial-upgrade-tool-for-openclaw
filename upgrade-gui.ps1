@@ -136,7 +136,7 @@ Add-Type -AssemblyName System.Drawing
 Log "Assemblies loaded"
 
 # --- Build the window -------------------------------------------------------------------
-$toolVersion = "1.25.0"
+$toolVersion = "1.26.0"
 
 # Themes. Every color in this tool has a role, and a theme says what each role looks like, in light and in dark. Within one
 # theme no two roles share a color: that's how a window that is open can change over (Update-WindowColors). tests\themes.test.ps1
@@ -2703,7 +2703,8 @@ function Update-BackupStats {
     Log "  SUBSTEP: Update-BackupStats checking path type"
     if (Test-Path $backupDir -PathType Container) {
         Log "  SUBSTEP: Get-ChildItem backupDir starting"
-        $files = Get-ChildItem $backupDir -File -Recurse -ErrorAction SilentlyContinue
+        # Not the half archive of a backup that was cut off (.openclaw-backup-publish-*\archive.tar.gz.tmp).
+        $files = @(Get-ChildItem $backupDir -File -Recurse -ErrorAction SilentlyContinue | Where-Object { $_.Name -notlike '*.tmp' -and $_.FullName -notmatch '\\\.openclaw-backup-publish-' })
         Log "  SUBSTEP: Get-ChildItem backupDir returned ($($files.Count) files)"
         $lblBackups.ForeColor = $colorText
         $newest = $files | Sort-Object LastWriteTime | Select-Object -Last 1
@@ -3090,7 +3091,8 @@ function Update-SecurityInfo([string]$Installed, [string]$Latest = '', [string]$
     $clean = { param([string]$t) $t = ($t -replace '[\x00-\x20\x7f]+', ' ').Trim(); if ($t.Length -gt 160) { $t.Substring(0, 157) + '...' } else { $t } }
     $level = { param([string]$s) $(if ($s -eq 'moderate') { 'medium' } elseif ($s -in 'critical', 'high', 'medium', 'low') { $s.ToLower() } else { 'unrated' }) }
     $id = { param([string]$s) $(if ($s -match 'GHSA(-[0-9a-z]{4}){3}') { $Matches[0] } else { '' }) }
-    $json = { param($Task) $j = $Task.Result | ConvertFrom-Json; @($j | ForEach-Object { $_ }) }   # Windows PowerShell hands over a list as one thing
+    # Not .Result: when a list couldn't be reached, PowerShell takes that for an empty answer, and its holes were forgotten.
+    $json = { param($Task) $j = $Task.GetAwaiter().GetResult() | ConvertFrom-Json; @($j | ForEach-Object { $_ }) }   # Windows PowerShell hands over a list as one thing
     $web = $null
     try {
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12; Add-Type -AssemblyName System.Net.Http
@@ -3116,8 +3118,8 @@ function Update-SecurityInfo([string]$Installed, [string]$Latest = '', [string]$
             $from += 'github'
         } catch {}
         try {
-            $r = $atNpm.Result; if (-not $r.IsSuccessStatusCode) { throw "npm: $($r.StatusCode)" }
-            foreach ($p in @(($r.Content.ReadAsStringAsync().Result | ConvertFrom-Json).PSObject.Properties)) {
+            $r = $atNpm.GetAwaiter().GetResult(); if (-not $r.IsSuccessStatusCode) { throw "npm: $($r.StatusCode)" }
+            foreach ($p in @(($r.Content.ReadAsStringAsync().GetAwaiter().GetResult() | ConvertFrom-Json).PSObject.Properties)) {
                 foreach ($a in @($p.Value | Where-Object { $_ })) {
                     $g = & $id "$($a.url)"; if (-not $g -or -not $ask.Contains($p.Name) -or $new["$g $($p.Name)"]) { continue }
                     $fix = $(if ("$($a.vulnerable_versions)" -match '<\s*(\d+\.\d+[0-9A-Za-z.\-]*)\s*$') { $Matches[1] } else { '' })
@@ -4299,10 +4301,11 @@ function Complete-OpenClawJob {
         Start-HealthWatch $kind $script:jobFrom $script:jobTarget $auto
         return
     }
+    if ($res -eq 'CANCEL') { Log "Job result: $verb to $($script:jobTarget) cancelled, because there was no new backup"; return }
     $why = $(if ($res -ne 'FAIL') { "the job ended unexpectedly" } elseif ($script:jobWhy) { "$($script:jobWhy)".TrimEnd('.') } else { "npm couldn't install openclaw@$($script:jobTarget)" })
     Log "Job result: $verb to $($script:jobTarget) failed: $why"
     if ($auto -or -not (Test-WindowInFront)) {
-        Send-Alert 'upgrades' "Automatic $verb to OpenClaw $($script:jobTarget) failed" "$why.$(if ($why -notmatch 'Nothing was changed') { ' If the gateway is stopped, the watchdog restarts it within about 10 minutes.' }) Details: the tool's run log."
+        Send-Alert 'upgrades' "$(if ($auto) { "Automatic $verb" } else { $verb.Substring(0, 1).ToUpper() + $verb.Substring(1) }) to OpenClaw $($script:jobTarget) failed" "$why.$(if ($why -notmatch 'Nothing was changed') { ' If the gateway is stopped, the watchdog restarts it within about 10 minutes.' }) Details: the tool's run log."
     }
 }
 
@@ -5226,7 +5229,7 @@ function Invoke-OpenClawCommandPatient([string]$argsLine, [int]$softSec, [int]$h
     if (($end - $lastLine).TotalSeconds -ge 10) { [void]$quiet.Add([pscustomobject]@{ Sec = ($end - $lastLine).TotalSeconds; Label = '' }) }
     $top = @($quiet | Sort-Object Sec -Descending | Select-Object -First 3 | ForEach-Object { (Format-Took $_.Sec) + $(if ($_.Label) { " before '$($_.Label)'" } else { ' at the end' }) })
     if ($step) { $steps[$step] += ($end - $stepAt).TotalSeconds }
-    $long = @(Get-LongSteps $steps)
+    $long = @(Get-LongSteps $steps); $argsLine = $argsLine -replace '\s--output\s.*$'
     if ($long) { Write-Output "  openclaw $argsLine took $(Format-Took ($end - $start).TotalSeconds). The longest steps: $(@($long | ForEach-Object { "$($_.name) $(Format-Took $_.sec)" }) -join ', ')." }
     elseif ($top) { Write-Output "  openclaw $argsLine took $(Format-Took ($end - $start).TotalSeconds). Longest without a word: $($top -join '; ')." }
     $script:PatientResult = [PSCustomObject]@{ Success = ($p.ExitCode -eq 0); Output = "$text"; ExitCode = $p.ExitCode; Steps = $long }
@@ -5539,7 +5542,7 @@ function Clear-PackageLeftovers($Pkg, [double]$MinFreeGB = 3) {
 # a prior version of this file did) makes PowerShell parse `param` as a literal command instead,
 # silently leaving every parameter unbound (confirmed live: ran with $TaskName empty).
 $upgradeScriptText = @'
-param($Version, $TaskName, $BackupDir, $StopOthers)
+param($Version, $TaskName, $BackupDir, $StopOthers, $Ask)
 '@ + $invokeOpenClawCommandSrc + $packageSwapSrc + $upgradeHistorySrc + $channelSrc + $pluginFitSrc + @'
 $StopOthers = [bool]$StopOthers
 
@@ -5554,6 +5557,26 @@ function Start-OldGateway {
     try { if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop).State -eq 'Disabled') { Enable-ScheduledTask -TaskName $TaskName | Out-Null }; Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Out "  Start-ScheduledTask reported: $($_.Exception.Message)" }
     Wait-GatewayPort 300 2700 $StopOthers
     Out $(if ($script:GatewayUp) { "  It's running again." } else { "  It didn't come up. The watchdog keeps trying." })
+}
+# Until v1.25.0 an upgrade went on when its backup hadn't worked. On 2026-12-28 one took longer than the 10 minutes it
+# had, on a busy PC, and OpenClaw's databases were converted without a copy of how they were before.
+# $Ask is shared with the window (Start-OpenClawJob). Nobody: an overnight run, or an automatic roll-back, does what
+# Otherwise says.
+if (-not $Ask) { $Ask = @{ Nobody = $true; Otherwise = 'stop'; BackupMin = 30; WaitMin = 30; Answer = '' } }
+function Get-BackupReason($Result) {
+    if ($Result.ExitCode -eq -1) { return "it wasn't done after $($Ask.BackupMin) minutes. This PC may be too busy for it right now" }
+    $m = [regex]::Match($Result.Output, '"message":\s*"((?:[^"\\]|\\.)*)"')
+    # Shortened, without addresses and keys: it can go to Discord.
+    if ($m.Success) { return (ConvertTo-ShortReason ($m.Groups[1].Value -replace '\\\\', '\' -replace '\\"', '"')).TrimEnd('.') }
+    $l = @($Result.Output -split "`r?`n" | Where-Object { $_.Trim() -and $_ -notmatch '^\s*(Backup progress:|openclaw: Retrying)' }) | Select-Object -Last 1
+    if ($l) { (ConvertTo-ShortReason $l).TrimEnd('.') } else { "exit code $($Result.ExitCode)" }
+}
+# Asks in the window and waits: nothing has been stopped so far. Into $script:answer: again, without, stop, or late.
+function Wait-Answer([string]$Why) {
+    if ($Ask.Nobody) { $script:answer = $Ask.Otherwise; return }
+    $Ask.Answer = ''; Out "__ASK__:$Why"; $end = (Get-Date).AddMinutes($Ask.WaitMin)
+    while (-not $Ask.Answer -and (Get-Date) -lt $end) { Start-Sleep -Milliseconds 200 }
+    $script:answer = "$($Ask.Answer)"; if (-not $script:answer) { $script:answer = 'late'; Out '__ASK__:' }
 }
 
 Out "Pausing the gateway watchdog task so it can't interrupt this run..."
@@ -5585,12 +5608,23 @@ if ((Test-Path $BackupDir) -and -not (Test-Path $BackupDir -PathType Container))
     Remove-Item $BackupDir -Force
 }
 New-Item -ItemType Directory -Path $BackupDir -Force | Out-Null
-$r = Invoke-OpenClawCommand "backup create --output `"$BackupDir`" --verify$(Get-BackupOptions)" 600
-$r.Output -split "`r?`n" | Where-Object { $_ } | ForEach-Object { Out "  $_" }
-if (-not $r.Success) {
-    Out "WARNING: backup create did not report success (exit $($r.ExitCode)) -- continuing anyway, see above"
-} else {
-    Out "  Backup OK -> $BackupDir"
+while ($true) {
+    $tryAt = Get-Date; $sec = [int](60 * $Ask.BackupMin)
+    Invoke-OpenClawCommandPatient "backup create --output `"$BackupDir`" --verify$(Get-BackupOptions)" $sec $sec $false
+    $r = $script:PatientResult
+    if ($r.Success) { Out "  Backup OK -> $BackupDir"; break }
+    # What a backup that was cut off leaves behind: half an archive, with credentials in it.
+    Get-ChildItem -LiteralPath $BackupDir -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $tryAt.AddSeconds(-2) } | ForEach-Object { Remove-Folder $_.FullName }
+    $why = Get-BackupReason $r; Out "The backup didn't work: $why."
+    Wait-Answer $why
+    if ($script:answer -eq 'again') { Out "Trying the backup again..."; continue }
+    if ($script:answer -eq 'without') { Out $(if ($Ask.Nobody) { "Going on without a new backup: getting back to a version that works comes first." } else { "Going on without a new backup, as you chose." }); break }
+    if ($install) { $null = Stop-ProcessTreeSince $install.P.Id $install.Started; [void]$install.P.WaitForExit(5000); Remove-Folder $pkg.Next }
+    [void](Complete-ChannelStatus $chan 1)
+    if ($script:answer -eq 'stop' -and -not $Ask.Nobody) { Out "Cancelled. Nothing was changed; the gateway wasn't touched."; Out "__RESULT__:CANCEL"; return }
+    Out "FAILED: the backup before it didn't work: $why$(if ($script:answer -eq 'late') { ". Nobody said within $($Ask.WaitMin) minutes how to go on" }). Nothing was changed; the gateway wasn't touched."
+    Out "__RESULT__:FAIL"
+    return
 }
 # For the history: going back to this version may take the data from now.
 $archive = "$(@(Get-ChildItem -LiteralPath $BackupDir -Filter '*-openclaw-backup.tar.gz' -File -ErrorAction SilentlyContinue | Where-Object { $r.Success -and $_.LastWriteTime -ge $begun } | Sort-Object LastWriteTime | ForEach-Object { $_.FullName })[-1])"
@@ -5646,7 +5680,7 @@ if (-not $stopR.Success) {
 
 Out "Waiting for port 18789 to go quiet and the gateway's process to end..."
 Wait-GatewayStopped $gwPid
-Out "  proceeding."
+Out "  proceeding."; $script:PortUpAt = $null
 
 # Old-version CLI/TUI processes keep their native modules loaded (npm then can't replace them:
 # "EPERM ... fs-safe-native.node") and keep the database open for the migration below.
@@ -5965,6 +5999,8 @@ $targets += Get-ChildItem "$env:APPDATA\npm" -Filter "openclaw-update-runtime-*"
 # each. Only those older than a week, so never one it's working with.
 $targets += Get-ChildItem "$env:APPDATA\npm\node_modules" -Directory -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^\.openclaw\.(package-backup-[\d-]+|update-stage-\w+|shim-backup-\w+)$' -and $_.CreationTime -lt (Get-Date).AddDays(-7) -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) }
+# Half an archive each, from backups that were cut off.
+$targets += Get-ChildItem "$env:USERPROFILE\OpenClawBackups" -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -lt (Get-Date).AddDays(-1) -and $_.LastWriteTime -lt (Get-Date).AddDays(-1) }
 # The version before the current one, which this tool keeps for a quick roll-back.
 $targets += Get-ChildItem "$env:APPDATA\npm" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in '.openclaw-next', '.openclaw-previous', '.openclaw-previous-old' }
 
@@ -6432,6 +6468,7 @@ function Show-PreflightDialog([string]$Target, [string]$Action) {
         "  1. Pause the gateway watchdog so it can't restart the gateway mid-run",
         "  2. Install openclaw@<version> with npm next to the current version, and meanwhile back up",
         "     config, credentials, sessions and workspaces to $backupDir",
+        "     (if the backup doesn't work, you're asked how to go on before anything is stopped)",
         "  3. Stop the gateway (openclaw gateway stop --force) -- OpenClaw is offline from here",
         "  4. Close other OpenClaw programs, if the box below is ticked",
         "  5. Put the new version in place; the current one is kept for a quick roll-back",
@@ -6531,6 +6568,7 @@ function Show-PreflightDialog([string]$Target, [string]$Action) {
 # Upgrade and Rollback (by hand, overnight, or after a failed health check) all start here, so the
 # health check that follows knows what was installed before. $Auto = nobody is watching.
 $script:jobFrom = $null; $script:jobTarget = $null; $script:jobAuto = $false; $script:jobResult = $null; $script:jobWhy = ''; $script:jobOffline = ''; $script:jobChannels = ''
+$script:jobAsk = $null; $script:askWhy = ''; $script:askWindow = $null
 # $DataFrom: a backup whose data goes back together with the older version (Get-RollbackPlan).
 function Start-OpenClawJob([string]$Kind, [string]$Target, [bool]$StopOthers, [bool]$Auto, [string]$DataFrom = '') {
     Stop-HealthWatch 'another upgrade or rollback started'
@@ -6549,9 +6587,57 @@ function Start-OpenClawJob([string]$Kind, [string]$Target, [bool]$StopOthers, [b
         $lblStatus.Text = "Upgrading..."
         Write-RunMarker "==== Upgrade Now started (target: $Target)$(if ($DataFrom) { ", with the data in $(Split-Path $DataFrom -Leaf)" })$(if ($Auto) { ' (overnight, automatic)' }) ===="
     }
+    # An overnight upgrade can wait for another night. A roll-back after a failed health check can't: the gateway is in trouble.
+    $urgent = $Auto -and $Kind -eq 'rollback'
+    $script:jobAsk = [hashtable]::Synchronized(@{ Nobody = $Auto; Otherwise = $(if ($urgent) { 'without' } else { 'stop' }); BackupMin = $(if ($urgent) { 10 } else { 30 }); WaitMin = 30; Answer = '' })
     $script:bgRun = $(if ($DataFrom) { Start-BackgroundScript -ScriptText $restoreJobScriptText -ArgumentList @($DataFrom, (Get-BackupScript), $TaskName, $false, $StopOthers, $Target) }
-                      else { Start-BackgroundScript -ScriptText $upgradeScriptText -ArgumentList @($Target, $TaskName, $backupDir, $StopOthers) })
+                      else { Start-BackgroundScript -ScriptText $upgradeScriptText -ArgumentList @($Target, $TaskName, $backupDir, $StopOthers, $script:jobAsk) })
     $script:timer.Start()
+}
+
+# The job's backup didn't work, and it asks how to go on (__ASK__). Until there's an answer it waits, with the gateway
+# running and nothing changed. Returns again, without or stop.
+function Show-BackupQuestion([string]$Why) {
+    $back = $script:jobKind -eq 'rollback'
+    $d = New-Object System.Windows.Forms.Form
+    $d.Text = "Upgrade Tool for OpenClaw - No new backup"
+    $d.ClientSize = New-Object System.Drawing.Size(520, 292)
+    $d.StartPosition = "CenterParent"; $d.FormBorderStyle = "FixedDialog"; $d.MaximizeBox = $false; $d.MinimizeBox = $false
+    $d.Font = New-Object System.Drawing.Font("Segoe UI", 9); $d.BackColor = $colorBg
+    if ($form.Icon) { $d.Icon = $form.Icon }
+    $h = New-Object System.Windows.Forms.Label; $h.Location = New-Object System.Drawing.Point(18, 14); $h.Size = New-Object System.Drawing.Size(484, 24)
+    $h.Font = New-Object System.Drawing.Font("Segoe UI", 11, [System.Drawing.FontStyle]::Bold); $h.Text = "The backup didn't work. $(if ($back) { 'Roll back' } else { 'Upgrade' }) anyway?"
+    $last = $null
+    try { $last = @(Get-ChildItem -LiteralPath $backupDir -Filter '*-openclaw-backup.tar.gz' -File -ErrorAction Stop | Sort-Object LastWriteTime)[-1] } catch {}
+    $t = New-Object System.Windows.Forms.Label; $t.Location = New-Object System.Drawing.Point(18, 46); $t.Size = New-Object System.Drawing.Size(484, 186)
+    $t.Text = "What happened: $Why.`r`n`r`nNothing has been changed yet, and the gateway is still running.`r`n`r`n" +
+              $(if ($last) { "Your newest backup is from $($last.LastWriteTime.ToString('dddd, MMM d, h:mm tt')) ($(Format-Ago $last.LastWriteTime)). If something goes wrong without a new one, everything after that may be lost." }
+                else { "You have no backup at all. If something goes wrong without one, your chats and settings can't be brought back." }) +
+              "`r`n`r`nWithout an answer within 30 minutes, nothing is changed."
+    $b = foreach ($x in @('Try Again', 160, 100, 'Retry'), @($(if ($back) { 'Roll Back Anyway' } else { 'Upgrade Anyway' }), 266, 130, 'Ignore'), @('Cancel', 402, 100, 'Cancel')) {
+        $c = New-Object System.Windows.Forms.Button; $c.Text = $x[0]; $c.Location = New-Object System.Drawing.Point($x[1], 246); $c.Size = New-Object System.Drawing.Size($x[2], 30); $c.DialogResult = $x[3]; $c
+    }
+    $d.Controls.AddRange(@($h, $t) + $b); Set-FlatButtonStyle $b[0] $true; Set-FlatButtonStyle $b[1]; Set-FlatButtonStyle $b[2]
+    $d.AcceptButton = $b[0]; $d.CancelButton = $b[2]; $d.ActiveControl = $b[0]
+    Set-WindowLook $d
+    $script:askWindow = $d
+    try { $r = $d.ShowDialog(@([System.Windows.Forms.Application]::OpenForms | Where-Object { $_.Visible -and $_ -ne $d })[-1]) } finally { $script:askWindow = $null; $d.Dispose() }
+    switch ("$r") { 'Retry' { 'again' } 'Ignore' { 'without' } default { 'stop' } }
+}
+function Request-BackupAnswer {
+    if (-not $script:bgRun -or -not $script:jobAsk -or $script:askWindow) { return }
+    $was = $lblStatus.Text; $wait = "The backup didn't work. Waiting for your answer..."
+    $lblStatus.Text = $wait; $lblStatus.ForeColor = $colorWarn; Log "Backup failed, asking how to go on: $($script:askWhy)"
+    if (-not (Test-WindowInFront)) {
+        $what = $(if ($script:jobKind -eq 'rollback') { 'roll-back' } else { 'upgrade' })
+        Show-TrayBalloon "The $what is waiting for you" "The backup before it didn't work. Nothing has been changed yet: please choose how to go on." ([System.Windows.Forms.ToolTipIcon]::Warning)
+        Send-Alert 'upgrades' "The $what to OpenClaw $($script:jobTarget) is waiting for you" "The backup before it didn't work: $($script:askWhy). Choose in the tool how to go on. Without an answer within 30 minutes, nothing is changed."
+        if (-not $form.Visible -or $form.WindowState -eq 'Minimized') { Show-MainWindow }
+    }
+    $a = Show-BackupQuestion $script:askWhy
+    Log "Backup failed, answer: $a"
+    if ($script:jobAsk) { $script:jobAsk.Answer = $a }
+    if ($script:bgRun -and $lblStatus.Text -eq $wait) { $lblStatus.Text = $was; $lblStatus.ForeColor = $colorText }
 }
 
 # --- What doctor --fix said ---------------------------------------------------------------------
@@ -10900,6 +10986,14 @@ $timer.Add_Tick({
         } elseif ($line -eq "__RESULT__:FAIL") {
             $lblStatus.Text = "$verb failed -- see log."
             $lblStatus.ForeColor = $colorBad
+        } elseif ($line -eq "__RESULT__:CANCEL") {
+            $lblStatus.Text = "$verb cancelled. Nothing was changed."
+            $lblStatus.ForeColor = $colorWarn
+        } elseif ($line -like "__ASK__:*") {
+            # Empty: it doesn't wait any longer. Shown after this tick, so that the job's lines keep coming in.
+            $script:askWhy = $line.Substring(8)
+            if ($script:askWhy) { [void]$form.BeginInvoke([Action]{ try { Request-BackupAnswer } catch { Log "BACKUP QUESTION ERROR: $($_.Exception.Message)" } }) }
+            elseif ($script:askWindow) { $script:askWindow.Close() }
         } elseif ($line -like "__STARTUP__:*") {
             $script:pluginJobStartup = $line.Substring(12)
         } elseif ($line -eq "__PLUGINSTATE__:changed") {

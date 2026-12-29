@@ -33,6 +33,9 @@ Invoke-Tests {
     # When they don't answer
     $list = "$s\gh\repos\openclaw\openclaw\security-advisories"; Rename-Item $list 'gone'; Set-CacheAge 21; $j = Update-SecurityInfo '2026.12.16' '2026.12.19'
     Check "only npm answers: what GitHub's list said before still holds" ((@($j.from) -join ',') -eq 'npm' -and (& $ids (Get-Holes $j '2026.12.16')) -eq 'aaaa,bbbb,cccc') "$(@($j.from) -join ',') $(& $ids $j.list)"
+    # The tool's background jobs go on after an error, this test stops at one: up to v1.25.0 they took no answer for an empty list.
+    Set-CacheAge 21; $ErrorActionPreference = 'Continue'; $Error.Clear(); $j = Update-SecurityInfo '2026.12.16' '2026.12.19' 2>$null; $ErrorActionPreference = 'Stop'
+    Check "the same where errors don't stop it, as in the tool" ((@($j.from) -join ',') -eq 'npm' -and (& $ids (Get-Holes $j '2026.12.16')) -eq 'aaaa,bbbb,cccc') "$(@($j.from) -join ',') $(& $ids $j.list) $($Error[0])"
     $n = Get-Asked; Set-CacheAge 1; $j = Update-SecurityInfo '2026.12.16'; $m = Get-Asked; Set-CacheAge 3; $j = Update-SecurityInfo '2026.12.16'; Check 'then it asks again after two hours' ($m -eq $n -and (Get-Asked) -gt $m)
     $bulk = "$s\npm\-\npm\v1\security\advisories\bulk"; Rename-Item $bulk 'gone'; Set-CacheAge 21; $was = Get-Content -LiteralPath $cache -Raw; $j = Update-SecurityInfo '2026.12.16'
     Check 'nobody does: the old answer, unchanged' ($j -and (Get-Content -LiteralPath $cache -Raw) -eq $was -and -not @(Get-ChildItem $oc | Where-Object { $_.Name -like 'upgrade-tool-security.json?*' }))

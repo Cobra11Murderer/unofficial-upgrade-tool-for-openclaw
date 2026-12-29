@@ -136,19 +136,69 @@ Add-Type -AssemblyName System.Drawing
 Log "Assemblies loaded"
 
 # --- Build the window -------------------------------------------------------------------
-$toolVersion = "1.24.0"
+$toolVersion = "1.25.0"
 
-# Palette matching app.ico's dark-slate-and-teal badge, used throughout instead of default
-# Windows control colors -- flat buttons with a hover state instead of the stock 3D-beveled
-# look, and the main CTA (Upgrade Now) picked out in the accent color so it reads as the
-# primary action at a glance.
-$colorBg          = [System.Drawing.Color]::FromArgb(255, 250, 250, 252)
-$colorAccent      = [System.Drawing.Color]::FromArgb(255,  47, 143, 128)
-$colorAccentHover = [System.Drawing.Color]::FromArgb(255,  38, 120, 107)
-$colorButtonBg    = [System.Drawing.Color]::White
-$colorButtonHover = [System.Drawing.Color]::FromArgb(255, 238, 247, 245)
-$colorButtonBorder = [System.Drawing.Color]::FromArgb(255, 216, 220, 226)
-$colorText        = [System.Drawing.Color]::FromArgb(255,  32,  36,  42)
+# Themes. Every color in this tool has a role, and a theme says what each role looks like, in light and in dark. Within one
+# theme no two roles share a color: that's how a window that is open can change over (Update-WindowColors). tests\themes.test.ps1
+# checks that, and that everything can be read well. "Slate and teal" is this tool's own look, like its icon; "OpenClaw" has the
+# colors of OpenClaw's dashboard.
+$themeSrc = @'
+$themeRoles = 'Bg Card Text Dim Accent AccentHover OnAccent Title Link ButtonBg ButtonHover ButtonBorder Good Warn Bad Info LogBg LogText LogLive Track' -split ' '
+$themes = [ordered]@{
+    'Slate and teal' = @{
+        Light = 'FAFAFC FEFEFE 20242A 5F6368 27796C 1F6459 FFFFFF 26776A 0B57C2 FDFDFD EEF7F5 D8DCE2 0B6B1E A85200 9B1010 1E5AA0 000000 D3D3D3 90EE90 E4E6EA'
+        Dark  = '1B1F26 14171D E6E8EB 9BA3AE 27796C 1F6459 FFFFFF 5CC9B7 6CB6FF 252A33 2F3641 3C4450 5BD07A F0A04B FF8080 7FB6F5 0C0E12 D3D3D3 90EE90 2A303A'
+    }
+    'OpenClaw' = @{
+        Light = 'FAF9F7 FFFFFF 403C35 6E6960 BD4531 A83C29 FFFFFE BC4430 AD3623 FEFEFE EFEBE4 D6D0C5 166534 92400E B91C1C 1D4ED8 211E1A E8E4DC 9FE0B4 E8E4DC'
+        Dark  = '0E1015 161920 D4D4D8 8B8B94 D13C3C B93333 FFFFFF FF5C5C FF7B73 191C24 1F2330 2E3040 22C55E F59E0B FF8A80 64A8FF 0A0A0B D3D3D7 8BE0A8 23262F'
+    }
+    'Ocean' = @{
+        Light = 'F7FAFD FFFFFF 1C2733 5A6876 1D64AF 174F8C FFFFFE 1B62AC 0B57C2 FEFEFE E7F0FA D2DCE7 0B6B1E A85200 A31515 5B3FA8 0B1622 D5DEE8 9FE8C4 E1E8F0'
+        Dark  = '0F1B2A 0A1420 DCE6F1 91A3B7 1F6FC0 1A5DA2 FFFFFF 6FB4FF 7CC0FF 17273A 1F344D 2F4763 4FD08B F2B04E FF8A8A B7A2FF 060D16 C9D6E4 8FE3B6 1C2E44'
+    }
+    'Plum' = @{
+        Light = 'FBF9FD FFFFFF 2B2333 6B6175 7A3FB0 63308F FFFFFE 773CAD 6A2CA8 FEFEFE F3EBFA DFD6E8 0B6B1E A04E00 A8123A 1E5AA0 17101E E2DAEA A6E8B0 EAE3F0'
+        Dark  = '1A1422 130E1A E9E2F0 A99CB8 8A4BC4 7540A8 FFFFFF CFA2FF D0A8FF 261D32 32273F 473A58 62D28A F0A850 FF86A0 8CBCFF 0D0912 DDD3E6 9CE5B0 2C2238'
+    }
+    'High contrast' = @{
+        Light = 'FFFFFF FEFEFE 000000 1C1C1C 00308F 001F5C FFFFFD 002F8E 0000EE FDFDFD E0E8FF 010101 004B00 6B2F00 8B0000 003A78 000002 FFFFFC F0FFF0 C8C8C8'
+        Dark  = '000000 010101 FFFFFF E4E4E4 FFE100 FFF27A 000002 FFE000 7FE0FF 0A0A0A 303030 FFFFFE 5CFF5C FFC04D FF9C9C 9CD0FF 020202 FFFFFD A0FFA0 3A3A3A'
+    }
+}
+function Get-ThemeColors([string]$Family, [string]$Mode) {
+    if (-not $themes.Contains($Family)) { $Family = 'Slate and teal' }; $v = $themes[$Family][$(if ($Mode -eq 'Dark') { 'Dark' } else { 'Light' })] -split ' '; $c = [ordered]@{}
+    for ($i = 0; $i -lt $themeRoles.Count; $i++) { $c[$themeRoles[$i]] = [System.Drawing.Color]::FromArgb([int]("0xFF" + $v[$i])) }
+    $c
+}
+function Get-MixedColor($A, $B, [double]$Share) { $s = [math]::Min(1.0, [math]::Max(0.0, $Share)); [System.Drawing.Color]::FromArgb(255, [int]($A.R + ($B.R - $A.R) * $s), [int]($A.G + ($B.G - $A.G) * $s), [int]($A.B + ($B.B - $A.B) * $s)) }
+'@
+. ([scriptblock]::Create($themeSrc))
+# Windows' own choice for apps: Light or Dark. With a high-contrast theme in Windows, that one's side.
+function Get-WindowsMode {
+    if ([System.Windows.Forms.SystemInformation]::HighContrast) { return $(if ([System.Drawing.SystemColors]::Window.GetBrightness() -lt 0.5) { 'Dark' } else { 'Light' }) }
+    try { if ((Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop).AppsUseLightTheme -eq 0) { return 'Dark' } } catch {}
+    'Light'
+}
+# $themeColors: role -> color. The same colors are also in $colorBg, $colorText and so on, which is what the rest of this file uses.
+function Set-ThemeVariables([string]$Family, [string]$Mode) {
+    if ([System.Windows.Forms.SystemInformation]::HighContrast) { $Family = 'High contrast'; $Mode = 'Windows' }
+    $dark = $(if ($Mode -eq 'Windows') { Get-WindowsMode } else { $Mode }) -eq 'Dark'; $script:themeNow = "$Family/$dark"; $script:themeDark = $dark
+    $script:themeColors = Get-ThemeColors $Family $(if ($dark) { 'Dark' } else { 'Light' })
+    foreach ($r in $themeRoles) { Set-Variable -Name "color$r" -Value $script:themeColors[$r] -Scope Script }
+    # For the charts
+    $script:brushText = New-Object System.Drawing.SolidBrush($colorText); $script:brushDim = New-Object System.Drawing.SolidBrush($colorDim); $script:brushTrack = New-Object System.Drawing.SolidBrush($colorTrack)
+    $script:brushGood = [System.Drawing.Brushes]::MediumSeaGreen; $script:brushWarn = [System.Drawing.Brushes]::Goldenrod; $script:brushBad = New-Object System.Drawing.SolidBrush($(if ($dark) { [System.Drawing.Color]::FromArgb(255, 229, 83, 75) } else { [System.Drawing.Color]::Firebrick }))
+    $script:penCard = New-Object System.Drawing.Pen($colorCard); $script:penLine = New-Object System.Drawing.Pen($colorButtonBorder)
+}
+# 0 = calm, 1 = frozen for 10 minutes or more of the hour
+function Get-HeatColor([double]$Share) {
+    $calm = Get-MixedColor $colorCard ([System.Drawing.Color]::MediumSeaGreen) 0.35; $mid = [System.Drawing.Color]::FromArgb(255, 240, 175, 60)
+    if ($Share -lt 0.5) { Get-MixedColor $calm $mid ($Share * 2) } else { Get-MixedColor $mid ([System.Drawing.Color]::FromArgb(255, 215, 45, 45)) ($Share * 2 - 1) }
+}
+$script:themeFamily = 'Slate and teal'; $script:themeMode = 'Light'
+try { $themePref = (Get-Content "$PSScriptRoot\upgrade-gui-prefs.json" -Raw -ErrorAction Stop | ConvertFrom-Json).settings; if ($themes.Contains("$($themePref.theme)")) { $script:themeFamily = "$($themePref.theme)" }; if ("$($themePref.themeMode)" -in 'Light', 'Dark', 'Windows') { $script:themeMode = "$($themePref.themeMode)" } } catch {}
+Set-ThemeVariables $script:themeFamily $script:themeMode
 
 # Flat-styled button with a hover color swap -- applied to every button on the main window via
 # $allMainButtons at the bottom of the layout section, so every button gets identical styling
@@ -160,7 +210,7 @@ function Set-FlatButtonStyle([System.Windows.Forms.Button]$btn, [bool]$Primary =
     if ($Primary) {
         # Switched off, it's gray: Windows only dims the text, which on green still looked like something to click.
         $look = { $c = $(if ($btn.Enabled) { $colorAccent } else { $colorButtonBorder }); $btn.BackColor = $c; $btn.FlatAppearance.BorderColor = $c }.GetNewClosure()
-        $btn.ForeColor = [System.Drawing.Color]::White
+        $btn.ForeColor = $colorOnAccent
         & $look
         $btn.Add_EnabledChanged($look)
         $btn.Add_MouseEnter({ $btn.BackColor = $colorAccentHover }.GetNewClosure())
@@ -172,6 +222,103 @@ function Set-FlatButtonStyle([System.Windows.Forms.Button]$btn, [bool]$Primary =
         $btn.Add_MouseEnter({ $btn.BackColor = $colorButtonHover }.GetNewClosure())
         $btn.Add_MouseLeave({ $btn.BackColor = $colorButtonBg }.GetNewClosure())
     }
+}
+# Gives a window and everything in it the theme's colors, wherever the code that built it didn't choose one. Call it when all is in
+# the window, right before it shows.
+function Get-LookKind($c) {
+    if ($c -is [System.Windows.Forms.Form]) { 'window' } elseif ($c -is [System.Windows.Forms.ListView]) { 'list' } elseif ($c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.ListBox] -or $c -is [System.Windows.Forms.Panel]) { 'box' }
+    elseif ($c -is [System.Windows.Forms.ComboBox]) { 'combo' } elseif ($c -is [System.Windows.Forms.ProgressBar]) { 'bar' }
+}
+function Get-Within($c) { $c; foreach ($x in $c.Controls) { Get-Within $x } }
+function Set-WindowLook([System.Windows.Forms.Form]$Window) {
+    $sys = [System.Drawing.SystemColors]; $dark = [bool]$script:themeDark
+    if ($Window.BackColor -eq $sys::Control) { $Window.BackColor = $colorBg }; $Window.ForeColor = $colorText
+    foreach ($c in @(Get-Within $Window)) {
+        $kind = Get-LookKind $c
+        if ($c -is [System.Windows.Forms.LinkLabel]) { if ($c.LinkColor.ToArgb() -eq -16776961) { $c.LinkColor = $colorLink }; $c.ActiveLinkColor = $colorTitle; $c.DisabledLinkColor = $colorDim }
+        elseif ($c -is [System.Windows.Forms.Button]) { if ("$($c.FlatStyle)" -eq 'Standard') { Set-FlatButtonStyle $c } }
+        elseif ($kind -in 'box', 'list', 'combo' -or $c -is [System.Windows.Forms.NumericUpDown]) {
+            if ($c -isnot [System.Windows.Forms.Panel]) {
+                if ($c.BackColor -eq $sys::Window -or $c.BackColor -eq $sys::Control) { $c.BackColor = $colorCard }; if ($c.ForeColor -eq $sys::WindowText -or $c.ForeColor -eq $sys::ControlText) { $c.ForeColor = $colorText }
+            }
+        } elseif ($kind -eq 'bar') { $c.BackColor = $colorTrack; $c.ForeColor = $colorAccent } elseif ($c -is [System.Windows.Forms.GroupBox]) { $c.ForeColor = $colorText }
+        Set-DarkParts $c
+        if ($kind) { if ($c.IsHandleCreated) { Set-NativeLook $c }; $c.Add_HandleCreated({ Set-NativeLook $this }) }
+    }
+}
+$script:painted = New-Object 'System.Runtime.CompilerServices.ConditionalWeakTable[object, object]'
+# What .NET draws in Windows' light colors, whatever it's told: frames, grid lines, the titles of groups, and what's switched off.
+function Set-DarkParts($c) {
+    $dark = [bool]$script:themeDark; $style = $(if ($dark) { 'FixedSingle' } else { 'Fixed3D' })
+    if (($c -is [System.Windows.Forms.TextBox] -or $c -is [System.Windows.Forms.ListView] -or $c -is [System.Windows.Forms.ListBox] -or $c -is [System.Windows.Forms.NumericUpDown]) -and "$($c.BorderStyle)" -ne 'None' -and "$($c.BorderStyle)" -ne $style) { $c.BorderStyle = $style }
+    if ($c -is [System.Windows.Forms.ListView] -and $dark) { $c.GridLines = $false }
+    $had = $null; if (-not $dark -or $script:painted.TryGetValue($c, [ref]$had)) { return }   # only once each
+    if ($c -is [System.Windows.Forms.GroupBox]) {
+        $script:painted.Add($c, 'yes')
+        $c.Add_Paint({ if (-not $script:themeDark) { return }; $f = [System.Windows.Forms.TextFormatFlags]'NoPrefix, NoPadding'; $z = [System.Windows.Forms.TextRenderer]::MeasureText($this.Text, $this.Font, [System.Drawing.Size]::Empty, $f); $g = $_.Graphics
+            $g.Clear($this.BackColor); $g.DrawRectangle($penLine, 0, 7, $this.Width - 1, $this.Height - 8); $b = New-Object System.Drawing.SolidBrush($this.BackColor); $g.FillRectangle($b, 7, 0, $z.Width + 6, 16); $b.Dispose()
+            [System.Windows.Forms.TextRenderer]::DrawText($g, $this.Text, $this.Font, (New-Object System.Drawing.Point(10, 0)), $colorDim, $f) })
+    } elseif ($c.GetType().Name -in 'Button', 'Label', 'CheckBox', 'RadioButton') {
+        $script:painted.Add($c, 'yes')
+        $c.Add_Paint({ if ($this.Enabled -or -not $script:themeDark -or -not $this.Text) { return }; $r = $this.ClientRectangle; $f = 'WordBreak'; $back = $this.BackColor
+            if ($this -is [System.Windows.Forms.Button]) { $r.Inflate(-2, -2); $f = 'HorizontalCenter, VerticalCenter, SingleLine' } elseif ($this -isnot [System.Windows.Forms.Label]) { $r = New-Object System.Drawing.Rectangle(16, 0, ($this.Width - 16), $this.Height); $f = 'VerticalCenter' }
+            $b = New-Object System.Drawing.SolidBrush($back); $_.Graphics.FillRectangle($b, $r); $b.Dispose()
+            [System.Windows.Forms.TextRenderer]::DrawText($_.Graphics, $this.Text, $this.Font, $r, (Get-MixedColor $back $colorText 0.42), [System.Windows.Forms.TextFormatFlags]$f) })
+    }
+}
+function Set-NativeLook($c) { try { [OCTool.Look]::Set($c.Handle, (Get-LookKind $c)) } catch { if (-not $script:lookFailed) { $script:lookFailed = $true; Log "THEME: $($_.Exception.Message)" } } }
+# Changes over what is open: each color of the theme before becomes the new one of the same role. First all of them are looked
+# up, then set, or a control that goes with its window's color would already show the new one.
+function Update-WindowColors($Old) {
+    $new = $script:themeColors; $fore = @{}; $back = @{}; $do = New-Object System.Collections.ArrayList
+    foreach ($r in 'Text', 'Dim', 'OnAccent', 'Title', 'Link', 'Good', 'Warn', 'Bad', 'Info', 'LogText', 'LogLive') { $fore[$Old[$r].ToArgb()] = $new[$r] }
+    foreach ($r in 'Bg', 'Card', 'Accent', 'AccentHover', 'ButtonBg', 'ButtonHover', 'ButtonBorder', 'LogBg', 'Track') { $back[$Old[$r].ToArgb()] = $new[$r] }
+    $look = { param($o, $prop, $map) $n = $map[$o.$prop.ToArgb()]; if ($n) { [void]$do.Add(@($o, $prop, $n)) } }
+    foreach ($w in @([System.Windows.Forms.Application]::OpenForms)) {
+        foreach ($c in @(Get-Within $w)) {
+            & $look $c 'ForeColor' $fore; & $look $c 'BackColor' $back
+            if ($c -is [System.Windows.Forms.Button]) { & $look $c.FlatAppearance 'BorderColor' $back }
+            elseif ($c -is [System.Windows.Forms.LinkLabel]) { foreach ($p in 'LinkColor', 'ActiveLinkColor', 'DisabledLinkColor') { & $look $c $p $fore } }
+            elseif ($c -is [System.Windows.Forms.ListView]) { foreach ($i in $c.Items) { & $look $i 'ForeColor' $fore } }
+            elseif ($c -is [System.Windows.Forms.ProgressBar]) { [void]$do.Add(@($c, 'ForeColor', $new.Accent)); [void]$do.Add(@($c, 'BackColor', $new.Track)) }
+        }
+    }
+    foreach ($x in $do) { $p = $x[1]; $x[0].$p = $x[2] }
+    foreach ($w in @([System.Windows.Forms.Application]::OpenForms)) { foreach ($c in @(Get-Within $w)) { Set-DarkParts $c; if ($c.IsHandleCreated -and (Get-LookKind $c)) { Set-NativeLook $c } }; $w.Refresh() }
+}
+# $Mode: Light, Dark or Windows (the same as Windows' own setting for apps).
+function Set-Theme([string]$Family, [string]$Mode) {
+    $was = $script:themeNow; $old = $script:themeColors; $script:themeFamily = $Family; $script:themeMode = $Mode
+    Set-ThemeVariables $Family $Mode; if ($was -eq $script:themeNow) { return }
+    [OCTool.Look]::Mode($script:themeDark, $colorText.ToArgb()); Update-WindowColors $old
+}
+# Windows' message box is always light. In a dark theme this takes its place, with the same buttons and answers. It is called the
+# same way: ([window,] text, title, buttons, icon [, default button]).
+$msgBox = New-Object PSObject
+$msgBox | Add-Member -MemberType ScriptMethod -Name Show -Value { Show-MessageBox $args }
+function Show-MessageBox([object[]]$a) {
+    $owner = $(if ($a[0] -is [System.Windows.Forms.IWin32Window]) { $a[0]; $a = @($a | Select-Object -Skip 1) } else { [System.Windows.Forms.Form]::ActiveForm })
+    $icon = [int][System.Windows.Forms.MessageBoxIcon]$(if ($a.Count -gt 3) { "$($a[3])" } else { 'None' }); $names = [string]$(if ($a.Count -gt 2) { $a[2] } else { 'OK' }); $second = $a.Count -gt 4 -and "$($a[4])" -eq 'Button2'
+    if (-not $script:themeDark) {
+        $x = @("$($a[0])", "$($a[1])", [System.Windows.Forms.MessageBoxButtons]$names, [System.Windows.Forms.MessageBoxIcon]$icon, [System.Windows.Forms.MessageBoxDefaultButton]$(if ($second) { 'Button2' } else { 'Button1' }))
+        return $(if ($owner) { [System.Windows.Forms.MessageBox]::Show($owner, $x[0], $x[1], $x[2], $x[3], $x[4]) } else { [System.Windows.Forms.MessageBox]::Show($x[0], $x[1], $x[2], $x[3], $x[4]) })
+    }
+    $d = New-Object System.Windows.Forms.Form; $d.Text = "$($a[1])"; $d.FormBorderStyle = 'FixedDialog'; $d.MaximizeBox = $false; $d.MinimizeBox = $false; $d.ShowInTaskbar = -not $owner; $d.BackColor = $colorBg
+    $d.Font = New-Object System.Drawing.Font("Segoe UI", 9); $d.StartPosition = $(if ($owner -and $owner.Visible) { 'CenterParent' } else { 'CenterScreen' }); if ($form.Icon) { $d.Icon = $form.Icon }
+    $left = 18; $img = switch ($icon) { 16 { 'Error' } 32 { 'Question' } 48 { 'Warning' } 64 { 'Information' } }
+    if ($img) { $p = New-Object System.Windows.Forms.PictureBox; $p.SetBounds(18, 18, 32, 32); $p.Image = [System.Drawing.SystemIcons]::$img.ToBitmap(); $d.Controls.Add($p); $left = 62 }
+    $t = New-Object System.Windows.Forms.Label; $t.UseMnemonic = $false; $t.Text = "$($a[0])"
+    $m = [System.Windows.Forms.TextRenderer]::MeasureText($t.Text, $d.Font, (New-Object System.Drawing.Size(430, 0)), [System.Windows.Forms.TextFormatFlags]'WordBreak, NoPrefix'); $w = [math]::Max(230, $m.Width + 8); $t.SetBounds($left, 20, $w, ($m.Height + 6)); $d.Controls.Add($t)
+    $y = [math]::Max(62, $t.Bottom + 14); $list = @($(switch ($names) { 'OKCancel' { 'OK', 'Cancel' } 'YesNo' { 'Yes', 'No' } 'YesNoCancel' { 'Yes', 'No', 'Cancel' } default { 'OK' } })); $right = $left + $w
+    for ($i = $list.Count - 1; $i -ge 0; $i--) {
+        $b = New-Object System.Windows.Forms.Button; $b.Text = $(if ($list[$i] -in 'Yes', 'No') { "&$($list[$i])" } else { $list[$i] }); $b.SetBounds($right - 90, $y, 90, 28); $right -= 98; $b.DialogResult = [System.Windows.Forms.DialogResult]$list[$i]; $b.TabIndex = $i
+        $main = $i -eq [int]$second; Set-FlatButtonStyle $b $main; $d.Controls.Add($b); if ($main) { $d.AcceptButton = $b; $d.ActiveControl = $b }; if ($list[$i] -eq 'Cancel' -or $list.Count -eq 1) { $d.CancelButton = $b }
+    }
+    if ($names -eq 'YesNo') { $d.ControlBox = $false }   # as in Windows' own: it wants an answer
+    $d.KeyPreview = $true; $d.Add_KeyDown({ if ($_.Control -and $_.KeyCode -eq 'C') { try { [System.Windows.Forms.Clipboard]::SetText($t.Text) } catch {} } }.GetNewClosure())
+    $d.ClientSize = New-Object System.Drawing.Size(($left + $w + 18), ($y + 42)); Limit-ToScreen $d; Set-WindowLook $d
+    if ($icon) { try { $(switch ($icon) { 16 { [System.Media.SystemSounds]::Hand } 32 { [System.Media.SystemSounds]::Question } 48 { [System.Media.SystemSounds]::Exclamation } default { [System.Media.SystemSounds]::Asterisk } }).Play() } catch {} }
+    $r = $(if ($owner -and $owner.Visible) { $d.ShowDialog($owner) } else { $d.ShowDialog() }); $d.Dispose(); $r
 }
 # For windows without a Close button: Esc closes them too.
 function Set-EscCloses([System.Windows.Forms.Form]$Window) { $Window.KeyPreview = $true; $Window.Add_KeyDown({ if ($_.KeyCode -eq 'Escape') { $this.Close() } }) }
@@ -219,6 +366,7 @@ $script:cfg = [ordered]@{
     autoUpgrade = $false; autoUpgradeHour = 3; autoUpgradeMinAgeHours = 24; autoRollback = $true; autoCloseOthers = $false
     lastAutoUpgradeDay = ''
     weeklyReport = $true; reportDay = 'Monday'; reportHour = 9; reportFolder = ''; lastWeeklyReport = ''
+    theme = $script:themeFamily; themeMode = $script:themeMode
 }
 try {
     if (Test-Path $prefsFile) {
@@ -276,7 +424,7 @@ $lblWatchdog = New-Object System.Windows.Forms.Label
 $lblWatchdog.Location = New-Object System.Drawing.Point(15, 36)
 $lblWatchdog.Size = New-Object System.Drawing.Size(360, 20)
 $lblWatchdog.Text = "Last watchdog event: checking..."
-$lblWatchdog.ForeColor = [System.Drawing.Color]::DimGray
+$lblWatchdog.ForeColor = $colorDim
 $lblWatchdog.AutoEllipsis = $true   # what doesn't fit shows when pointed at
 $form.Controls.Add($lblWatchdog)
 
@@ -317,7 +465,7 @@ $linkNode = New-Object System.Windows.Forms.LinkLabel
 $linkNode.Location = New-Object System.Drawing.Point(385, 64)
 $linkNode.Size = New-Object System.Drawing.Size(150, 20)
 $linkNode.Text = "Node: checking..."
-$linkNode.LinkColor = [System.Drawing.Color]::DimGray
+$linkNode.LinkColor = $colorDim
 $form.Controls.Add($linkNode)
 
 $lblLatest = New-Object System.Windows.Forms.Label
@@ -442,19 +590,39 @@ $toolTip.SetToolTip($btnPluginTimes, "How long each plugin takes to load at gate
 
 $toolTip.SetToolTip($btnReport, "Write a bug report for OpenClaw's developers: versions, uptime, freezes and their causes, start-up times, top errors. Personal details and anything token-like are taken out; nothing is sent.")
 
+# Fifth row: looking back. What changed in OpenClaw's settings, how much memory it uses, and what froze it.
+$btnConfig = New-Object System.Windows.Forms.Button
+$btnConfig.Location = New-Object System.Drawing.Point(15, 280)
+$btnConfig.Size = New-Object System.Drawing.Size(160, 28)
+$btnConfig.Text = "Config &History..."
+$form.Controls.Add($btnConfig)
+$toolTip.SetToolTip($btnConfig, "Every version of OpenClaw's settings: what changed and when, and one click to put an earlier one back.")
+$btnMemory = New-Object System.Windows.Forms.Button
+$btnMemory.Location = New-Object System.Drawing.Point(185, 280)
+$btnMemory.Size = New-Object System.Drawing.Size(160, 28)
+$btnMemory.Text = "Gateway Memor&y..."
+$form.Controls.Add($btnMemory)
+$toolTip.SetToolTip($btnMemory, "How much memory the gateway uses, whether that grows, and when to warn you.")
+$btnFreezes = New-Object System.Windows.Forms.Button
+$btnFreezes.Location = New-Object System.Drawing.Point(355, 280)
+$btnFreezes.Size = New-Object System.Drawing.Size(160, 28)
+$btnFreezes.Text = "What Fro&ze It..."
+$form.Controls.Add($btnFreezes)
+$toolTip.SetToolTip($btnFreezes, "The last 7 days' freezes with the reason for each, and full speed for the gateway.")
+
 # Flat styling + hover color for every button on the main window, applied from one place --
 # Upgrade Now alone gets the accent/primary treatment since it's the main action, everything
 # else gets the same neutral flat style so the window doesn't turn into a wall of equally
 # "loud" buttons.
 foreach ($b in @($btnRefreshGateway, $btnToggleWatchdog, $btnBackups, $btnUpdatePlugins,
                  $btnRunDoctor, $btnViewLog, $btnViewCrashes, $btnRestartGateway, $btnRollback,
-                 $btnOpenPortal, $btnClearCache, $btnStopLockHolder, $btnDiagnose, $btnReport, $btnPluginTimes)) {
+                 $btnOpenPortal, $btnClearCache, $btnStopLockHolder, $btnDiagnose, $btnReport, $btnPluginTimes, $btnConfig, $btnMemory, $btnFreezes)) {
     Set-FlatButtonStyle $b
 }
 Set-FlatButtonStyle $btnUpgrade -Primary $true
 
 $progress = New-Object System.Windows.Forms.ProgressBar
-$progress.Location = New-Object System.Drawing.Point(15, 288)
+$progress.Location = New-Object System.Drawing.Point(15, 322)
 $progress.Size = New-Object System.Drawing.Size(520, 22)
 $progress.Style = "Blocks"
 $progress.Value = 0
@@ -476,33 +644,47 @@ function Set-Busy([bool]$on, [bool]$Change = $true) {
 }
 
 $txtLog = New-Object System.Windows.Forms.TextBox
-$txtLog.Location = New-Object System.Drawing.Point(15, 318)
-$txtLog.Size = New-Object System.Drawing.Size(520, 265)
+$txtLog.Location = New-Object System.Drawing.Point(15, 352)
+$txtLog.Size = New-Object System.Drawing.Size(520, 231)
 $txtLog.Multiline = $true
 $txtLog.ScrollBars = "Vertical"
 $txtLog.ReadOnly = $true
-$txtLog.BackColor = [System.Drawing.Color]::Black
-$txtLog.ForeColor = [System.Drawing.Color]::LightGray
+$txtLog.BackColor = $colorLogBg
+$txtLog.ForeColor = $colorLogText
 $txtLog.Font = New-Object System.Drawing.Font("Consolas", 9)
 $form.Controls.Add($txtLog)
 
 $lblStatus = New-Object System.Windows.Forms.Label
 $lblStatus.Location = New-Object System.Drawing.Point(15, 589)
-$lblStatus.Size = New-Object System.Drawing.Size(520, 20)
+$lblStatus.Size = New-Object System.Drawing.Size(455, 20)
 $lblStatus.Text = "Ready."; $lblStatus.AutoEllipsis = $true
 $form.Controls.Add($lblStatus)
 
+# The same address as under "Support" in the README.
+$donateUrl = 'https://www.paypal.com/donate/?business=XVM2FPJGKNFW6&no_recurring=0&item_name=Thank+you+for+your+support.+This+will+inspire+me+to+continue+working+to+add+more+programs+and+features&currency_code=USD'
+$linkDonate = New-Object System.Windows.Forms.LinkLabel
+$linkDonate.Location = New-Object System.Drawing.Point(475, 589)
+$linkDonate.Size = New-Object System.Drawing.Size(60, 20)
+$linkDonate.Text = "Donate"
+$linkDonate.TextAlign = "TopRight"
+$linkDonate.Font = New-Object System.Drawing.Font("Segoe UI", 8)
+$form.Controls.Add($linkDonate)
+$toolTip.SetToolTip($linkDonate, "This tool is free. If it saved you some time, you can thank its author with a donation. Opens PayPal in your browser.")
+$linkDonate.Add_Click({
+    try { Start-Process $donateUrl } catch { Log "DONATE LINK ERROR: $($_.Exception.Message)"; $lblStatus.Text = "Couldn't open your browser. The donation link is also in the README."; $lblStatus.ForeColor = $colorWarn }
+})
+
 $sep = New-Object System.Windows.Forms.Label
 $sep.Location = New-Object System.Drawing.Point(15, 612)
-$sep.Size = New-Object System.Drawing.Size(520, 2)
-$sep.BorderStyle = "Fixed3D"
+$sep.Size = New-Object System.Drawing.Size(520, 1)
+$sep.BackColor = $colorButtonBorder
 $form.Controls.Add($sep)
 
 $lblVersionFooter = New-Object System.Windows.Forms.Label
 $lblVersionFooter.Location = New-Object System.Drawing.Point(15, 619)
 $lblVersionFooter.Size = New-Object System.Drawing.Size(45, 20)
 $lblVersionFooter.Text = "v$toolVersion"
-$lblVersionFooter.ForeColor = [System.Drawing.Color]::Gray
+$lblVersionFooter.ForeColor = $colorDim
 $lblVersionFooter.Font = New-Object System.Drawing.Font("Segoe UI", 8)
 $form.Controls.Add($lblVersionFooter)
 
@@ -556,13 +738,13 @@ $linkCheckUpdate = New-Object System.Windows.Forms.LinkLabel
 $linkCheckUpdate.Location = New-Object System.Drawing.Point(426, 619)
 $linkCheckUpdate.Size = New-Object System.Drawing.Size(109, 20)
 $linkCheckUpdate.Text = "Check for updates"
-$linkCheckUpdate.TextAlign = "MiddleRight"
+$linkCheckUpdate.TextAlign = "TopRight"
 $linkCheckUpdate.Font = New-Object System.Drawing.Font("Segoe UI", 8)
 $form.Controls.Add($linkCheckUpdate)
 
 $linkAbout.Add_Click({
-    [System.Windows.Forms.MessageBox]::Show(
-        "Unofficial Upgrade Tool for OpenClaw`nVersion $toolVersion`n`nA one-click upgrade/maintenance GUI for a local OpenClaw gateway on Windows.`n`nNot made, endorsed or supported by the OpenClaw Foundation. MIT license.`n`nhttps://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw`n`nPress F5 to refresh status, Esc to close (or hide to the tray).",
+    $msgBox.Show(
+        "Unofficial Upgrade Tool for OpenClaw`nVersion $toolVersion`n`nA one-click upgrade/maintenance GUI for a local OpenClaw gateway on Windows.`n`nNot made, endorsed or supported by the OpenClaw Foundation. MIT license.`n`nhttps://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw`n`nIt's free. If it saved you some time, the Donate link on the main window is a way to say thanks.`n`nPress F5 to refresh status, Esc to close (or hide to the tray).",
         "About", "OK", "Information") | Out-Null
 }.GetNewClosure())
 
@@ -611,7 +793,7 @@ function Show-TourStepDialog([System.Windows.Forms.Control]$target, [string]$tit
     # live: "Skip tour"/"Back"/"Next" all rendered cramped right at the window's edge).
     $dlg.Size = New-Object System.Drawing.Size(330, 230)
     $dlg.StartPosition = "Manual"
-    $dlg.BackColor = [System.Drawing.Color]::White
+    $dlg.BackColor = $colorCard
     $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
     if ($form.Icon) { $dlg.Icon = $form.Icon }
 
@@ -668,7 +850,7 @@ function Show-TourStepDialog([System.Windows.Forms.Control]$target, [string]$tit
     $btnBack = New-Object System.Windows.Forms.Button
     $btnBack.Text = "< Back"
     $btnBack.Size = New-Object System.Drawing.Size(75, 30)
-    $btnBack.Location = New-Object System.Drawing.Point(140, 150)
+    $btnBack.Location = New-Object System.Drawing.Point(125, 150)
     $btnBack.Enabled = $showBack
     Set-FlatButtonStyle $btnBack
     $dlg.Controls.Add($btnBack)
@@ -676,7 +858,7 @@ function Show-TourStepDialog([System.Windows.Forms.Control]$target, [string]$tit
     $btnNext = New-Object System.Windows.Forms.Button
     $btnNext.Text = $(if ($isLast) { "Done" } else { "Next >" })
     $btnNext.Size = New-Object System.Drawing.Size(90, 30)
-    $btnNext.Location = New-Object System.Drawing.Point(225, 150)
+    $btnNext.Location = New-Object System.Drawing.Point(208, 150)
     Set-FlatButtonStyle $btnNext -Primary $true
     $dlg.Controls.Add($btnNext)
 
@@ -689,6 +871,7 @@ function Show-TourStepDialog([System.Windows.Forms.Control]$target, [string]$tit
     $dlg.AcceptButton = $btnNext
     $dlg.CancelButton = $btnSkip
 
+    Set-WindowLook $dlg
     $choice = $dlg.ShowDialog()
     $dlg.Dispose()
     switch ($choice) {
@@ -708,8 +891,10 @@ function Show-Tour {
         @{ Control = $btnDiagnose;     Title = "Diagnose & Fix";   Text = "Something off? This checks for the usual traps on Windows, says in plain words what it found, and offers fixes that ask first." }
         @{ Control = $btnViewCrashes;  Title = "Recent Crashes";   Text = "Browse past crash bundles with their error and slowest startup phases. From here you can also export a diagnostics bundle to share when asking for help." }
         @{ Control = $btnOpenPortal;   Title = "Open Portal";      Text = "Jumps straight to the gateway's own web Control UI, already signed in with a short-lived token -- no manual login." }
+        @{ Control = $btnConfig;       Title = "Config History";   Text = "Every version of OpenClaw's settings, and what changed in each. If something stopped working after a change, put the version from before back." }
         @{ Control = $linkSecurity;    Title = "Security";         Text = "Known security holes in your OpenClaw, its plugins and Node.js, who else on this PC can read its data, and what OpenClaw's own security check says, in plain words." }
         @{ Control = $linkUptime;      Title = "Uptime";           Text = "How often the gateway was down and why, when it froze, and whether the last upgrade made things better or worse." }
+        @{ Control = $linkSettings;    Title = "Settings";         Text = "Alerts on your phone, overnight upgrades, the weekly report, and the colors of this tool: several themes, light or dark, one of them in OpenClaw's own colors." }
         @{ Control = $linkCheckUpdate; Title = "This tool updates itself too"; Text = "Click here anytime to check whether a newer version of this upgrade tool is out." }
     )
     $i = 0
@@ -786,8 +971,8 @@ function Show-LiveLogViewer {
     $logBox.ScrollBars = "Vertical"
     $logBox.ReadOnly = $true
     $logBox.Dock = "Fill"
-    $logBox.BackColor = [System.Drawing.Color]::Black
-    $logBox.ForeColor = [System.Drawing.Color]::LightGreen
+    $logBox.BackColor = $colorLogBg
+    $logBox.ForeColor = $colorLogLive
     $logBox.Font = New-Object System.Drawing.Font("Consolas", 9)
     $logForm.Controls.Add($logBox)
     $logBox.BringToFront()   # laid out last, so it gets what the line above leaves (that line used to cover the first line of the log)
@@ -847,6 +1032,7 @@ function Show-LiveLogViewer {
     $logForm.Add_Shown({ $refresh.Invoke(); $tailTimer.Start() }.GetNewClosure())
     $logForm.Add_FormClosed({ $tailTimer.Stop(); $tailTimer.Dispose() }.GetNewClosure())
 
+    Set-WindowLook $logForm
     $logForm.Show() | Out-Null
 }
 
@@ -905,8 +1091,8 @@ function Show-CrashViewer {
     $detailBox.ScrollBars = "Vertical"
     $detailBox.ReadOnly = $true
     $detailBox.Dock = "Fill"
-    $detailBox.BackColor = [System.Drawing.Color]::Black
-    $detailBox.ForeColor = [System.Drawing.Color]::LightGray
+    $detailBox.BackColor = $colorLogBg
+    $detailBox.ForeColor = $colorLogText
     $detailBox.Font = New-Object System.Drawing.Font("Consolas", 9)
     $split.Panel2.Controls.Add($detailBox)
     # Fill-docked controls must be docked last (front of the z-order), or they cover the
@@ -1042,18 +1228,19 @@ function Show-CrashViewer {
             [System.IO.Compression.ZipFile]::CreateFromDirectory($stageDir, $zipPath)
             Remove-Item $stageDir -Recurse -Force -ErrorAction SilentlyContinue
 
-            [System.Windows.Forms.MessageBox]::Show(
+            $msgBox.Show(
                 "Diagnostics bundle created:`n$zipPath`n`nContains: this month's watchdog log, this tool's own logs, all crash bundles, and the gateway-down snapshots. Nothing from openclaw.json, credentials, or sessions is included -- but the snapshots hold the tail of OpenClaw's own log, which can include message text. Look it over before sharing.",
                 "Export Diagnostics", "OK", "Information") | Out-Null
         } catch {
             Log "EXPORT DIAGNOSTICS ERROR: $($_.Exception.Message)"
-            [System.Windows.Forms.MessageBox]::Show("Could not create the diagnostics bundle: $($_.Exception.Message)", "Export Diagnostics", "OK", "Error") | Out-Null
+            $msgBox.Show("Could not create the diagnostics bundle: $($_.Exception.Message)", "Export Diagnostics", "OK", "Error") | Out-Null
         }
     }.GetNewClosure())
     # Set once the window has its real size: set earlier, the splitter clamps against the
     # container's default width and the details pane ends up a sliver.
     $crashForm.Add_Shown({ $split.SplitterDistance = 330; $loadList.Invoke() }.GetNewClosure())
 
+    Set-WindowLook $crashForm
     $crashForm.Show() | Out-Null
 }
 
@@ -1303,6 +1490,46 @@ namespace OCTool {
       } finally { CloseHandle(h); }
     }
   }
+  // For dark themes: the parts of a window that Windows draws itself. The two numbered functions have no official name;
+  // where they're missing (Windows 10 before 1809) those parts stay light.
+  public static class Look {
+    [StructLayout(LayoutKind.Sequential)] struct Head { public IntPtr From, Id; public int Code; }
+    [StructLayout(LayoutKind.Sequential)] struct Draw { public Head Hdr; public uint Stage; public IntPtr Dc; public int L, T, R, B; public IntPtr Item; public uint State; public IntPtr Param; }
+    delegate IntPtr Proc(IntPtr h, uint m, IntPtr w, IntPtr l, UIntPtr id, IntPtr data);
+    [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int a, ref int v, int l);
+    [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)] static extern int SetWindowTheme(IntPtr h, string a, string b);
+    [DllImport("uxtheme.dll", EntryPoint = "#133")] static extern bool AllowDark(IntPtr h, bool on);
+    [DllImport("uxtheme.dll", EntryPoint = "#135")] static extern int SetMode(int m);
+    [DllImport("comctl32.dll", EntryPoint = "#410")] static extern bool Subclass(IntPtr h, Proc p, UIntPtr id, IntPtr data);
+    [DllImport("comctl32.dll", EntryPoint = "#413")] static extern IntPtr Next(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern bool RedrawWindow(IntPtr h, IntPtr r, IntPtr g, uint f);
+    [DllImport("gdi32.dll")] static extern int SetTextColor(IntPtr dc, int c);
+    static int text; static bool dark; static readonly Proc header = OnHeader;
+    static readonly bool can = Environment.OSVersion.Version.Build >= 17763;
+    static int Bgr(int argb) { return (argb & 0xFF) << 16 | (argb & 0xFF00) | (argb >> 16 & 0xFF); }
+    // The headings of a list keep black text in the dark: their color is set each time one is drawn.
+    static IntPtr OnHeader(IntPtr h, uint m, IntPtr w, IntPtr l, UIntPtr id, IntPtr data) {
+      if (m == 0x4E && dark && Marshal.ReadInt32(l, IntPtr.Size * 2) == -12) {
+        var d = (Draw)Marshal.PtrToStructure(l, typeof(Draw));
+        if (d.Hdr.From == SendMessage(h, 0x101F, IntPtr.Zero, IntPtr.Zero)) { if (d.Stage == 1) return (IntPtr)0x20; if (d.Stage == 0x10001) { SetTextColor(d.Dc, text); return IntPtr.Zero; } }
+      }
+      return Next(h, m, w, l);
+    }
+    public static void Mode(bool on, int argb) { dark = on; text = Bgr(argb); if (can) try { SetMode(on ? 2 : 3); } catch (EntryPointNotFoundException) { } }
+    // kind: window, list, box (a text box or list box), combo, bar
+    public static void Set(IntPtr h, string kind) {
+      if (!can) return;
+      try {
+        int v = dark ? 1 : 0; AllowDark(h, dark);
+        if (kind == "window") { if (DwmSetWindowAttribute(h, 20, ref v, 4) != 0) DwmSetWindowAttribute(h, 19, ref v, 4); return; }
+        if (kind == "bar") { if (dark) SetWindowTheme(h, "", ""); else SetWindowTheme(h, null, null); return; }
+        SetWindowTheme(h, dark ? (kind == "combo" ? "DarkMode_CFD" : "DarkMode_Explorer") : (kind == "list" ? "Explorer" : null), null);
+        if (kind == "list") { IntPtr top = SendMessage(h, 0x101F, IntPtr.Zero, IntPtr.Zero); if (top != IntPtr.Zero) { AllowDark(top, dark); SetWindowTheme(top, dark ? "DarkMode_ItemsView" : null, null); } Subclass(h, header, (UIntPtr)1, IntPtr.Zero); }
+        RedrawWindow(h, IntPtr.Zero, IntPtr.Zero, 0x581);
+      } catch (EntryPointNotFoundException) { }
+    }
+  }
   // Windows gives full speed to one program, not to those it starts, so new ones have to be found: while
   // this tool runs a job, the ones the job starts; and, if it's switched on, the gateway and its programs.
   public static class Keeper {
@@ -1492,12 +1719,12 @@ function Request-GatewaySpeed([string]$Speed, $Owner) {
     $n = [OCTool.Speed]::SlowCores()
     $q = $(if ($Speed -eq 'Full') { "Let the gateway run at full speed?`n`nWindows treats it as a background program: it starts at below-normal priority$(if ($n) { ", and can be kept on this processor's $n slow cores, which it shares with every Windows service" }). When $(if ($n) { 'those are' } else { 'the PC is' }) busy, the gateway hardly gets a turn and freezes$(if ($n) { ', even if the fast cores are idle' }).`n`nFull speed means normal priority, on any core. This changes the '$TaskName' task and the gateway that's running now, and the watchdog keeps it that way. Nothing is restarted. The gateway may use a bit more power, and you can switch it back in Uptime history > What Froze It." }
            else { "Go back to the way Windows does it?`n`nThe gateway is then a background program again: below-normal priority$(if ($n) { ", and Windows can keep it on this processor's $n slow cores" }). Nothing is restarted." })
-    if ([System.Windows.Forms.MessageBox]::Show($Owner, $q, "Gateway speed", "OKCancel", "Question") -ne 'OK') { return $false }
+    if ($msgBox.Show($Owner, $q, "Gateway speed", "OKCancel", "Question") -ne 'OK') { return $false }
     $Owner.Cursor = 'WaitCursor'
     try { $m = Set-GatewaySpeed $Speed; $icon = $(if ($m -match 'Not done:') { 'Warning' } else { 'Information' }) }
     catch { Log "GATEWAY SPEED ERROR: $($_.Exception.Message)"; $m = "Couldn't change it: $($_.Exception.Message)"; $icon = 'Warning' }
     finally { $Owner.Cursor = 'Default' }
-    [void][System.Windows.Forms.MessageBox]::Show($Owner, $m, "Gateway speed", "OK", $icon)
+    [void]$msgBox.Show($Owner, $m, "Gateway speed", "OK", $icon)
     $true
 }
 
@@ -1516,7 +1743,7 @@ $uptimeTimer.Add_Tick({
     $run.PS.Dispose()
     if ($u) {
         $linkUptime.Text = "Uptime 7d: {0:N1}%" -f $u.Percent
-        $linkUptime.LinkColor = $(if ($u.Percent -ge 99) { [System.Drawing.Color]::Green } elseif ($u.Percent -ge 95) { [System.Drawing.Color]::FromArgb(255, 200, 100, 0) } else { [System.Drawing.Color]::DarkRed })
+        $linkUptime.LinkColor = $(if ($u.Percent -ge 99) { $colorGood } elseif ($u.Percent -ge 95) { $colorWarn } else { $colorBad })
         $toolTip.SetToolTip($linkUptime, ("Gateway uptime over the last 7 days: {0:N2}%, {1} outage(s), {2} down. Click for the full history." -f $u.Percent, $u.Count, (Format-Minutes $u.DownMinutes)))
     }
   } catch { Log "UPTIME LINK ERROR: $($_.Exception.Message)"; $script:uptimeRun = $null }
@@ -1572,22 +1799,22 @@ function Show-UptimeWindow($again) {
             $w = $sender.Width; $barH = 22
             $now = Get-Date; $from = $now.AddDays(-7); $span = 7 * 1440.0
             $xOf = { param($t) [int](($t - $from).TotalMinutes / $span * ($w - 1)) }
-            $g.FillRectangle([System.Drawing.Brushes]::MediumSeaGreen, 0, 0, $w, $barH)
-            if ($hist.Since -and $hist.Since -gt $from) { $g.FillRectangle([System.Drawing.Brushes]::Gainsboro, 0, 0, (& $xOf $hist.Since), $barH) }
+            $g.FillRectangle($brushGood, 0, 0, $w, $barH)
+            if ($hist.Since -and $hist.Since -gt $from) { $g.FillRectangle($brushTrack, 0, 0, (& $xOf $hist.Since), $barH) }
             foreach ($o in $hist.Outages) {
                 $end = $(if ($o.End) { $o.End } else { $now })
                 if ($end -le $from) { continue }
                 $x1 = & $xOf $(if ($o.Start -lt $from) { $from } else { $o.Start })
                 $x2 = & $xOf $end
-                $g.FillRectangle([System.Drawing.Brushes]::Firebrick, $x1, 0, [math]::Max(2, $x2 - $x1), $barH)
+                $g.FillRectangle($brushBad, $x1, 0, [math]::Max(2, $x2 - $x1), $barH)
             }
             $font = New-Object System.Drawing.Font("Segoe UI", 7.5)
             for ($d = 0; $d -le 7; $d++) {
                 $t = $now.Date.AddDays(-$d)
                 if ($t -lt $from) { continue }
                 $x = & $xOf $t
-                $g.DrawLine([System.Drawing.Pens]::White, $x, 0, $x, $barH)
-                $g.DrawString($t.ToString('ddd d'), $font, [System.Drawing.Brushes]::DimGray, $x + 2, $barH + 4)
+                $g.DrawLine($penCard, $x, 0, $x, $barH)
+                $g.DrawString($t.ToString('ddd d'), $font, $brushDim, $x + 2, $barH + 4)
             }
             $font.Dispose()
         } catch {}
@@ -1631,7 +1858,7 @@ function Show-UptimeWindow($again) {
     $charts.Location = New-Object System.Drawing.Point(15, 92)
     $charts.Size = New-Object System.Drawing.Size(815, 172)
     $charts.Anchor = "Top, Left, Right"
-    $charts.BackColor = [System.Drawing.Color]::White
+    $charts.BackColor = $colorCard
     $dlg.Controls.Add($charts)
     $toolTipC = New-Object System.Windows.Forms.ToolTip
     $charts.Add_Paint({
@@ -1644,7 +1871,7 @@ function Show-UptimeWindow($again) {
             $W = $sender.Width; $half = [int]($W * 0.42)
 
             # Left: downtime per day.
-            $g.DrawString("Downtime per day (last 14 days)", $fT, [System.Drawing.Brushes]::Black, 6, 4)
+            $g.DrawString("Downtime per day (last 14 days)", $fT, $brushText, 6, 4)
             $top = 40; $bottom = 140; $h = $bottom - $top
             $max = [math]::Max(60.0, ($dayDown | Measure-Object -Maximum).Maximum)
             $bw = [int](($half - 20) / 14)
@@ -1652,39 +1879,37 @@ function Show-UptimeWindow($again) {
                 $x = 8 + $i * $bw
                 $day = $nowC.Date.AddDays($i - 13)
                 if (-not $dayKnown[$i]) {
-                    $g.FillRectangle([System.Drawing.Brushes]::Gainsboro, $x + 2, $bottom - 3, $bw - 4, 3)
+                    $g.FillRectangle($brushTrack, $x + 2, $bottom - 3, $bw - 4, 3)
                 } else {
                     $bh = [int]([math]::Min(1.0, $dayDown[$i] / $max) * $h)
-                    $brush = $(if ($dayDown[$i] -lt 1) { [System.Drawing.Brushes]::MediumSeaGreen } elseif ($dayPct[$i] -ge 99) { [System.Drawing.Brushes]::Goldenrod } else { [System.Drawing.Brushes]::Firebrick })
+                    $brush = $(if ($dayDown[$i] -lt 1) { $brushGood } elseif ($dayPct[$i] -ge 99) { $brushWarn } else { $brushBad })
                     if ($bh -lt 3) { $bh = 3 }
                     $g.FillRectangle($brush, $x + 2, $bottom - $bh, $bw - 4, $bh)
-                    if ($dayDown[$i] -ge 1) { $g.DrawString(((Format-Minutes $dayDown[$i]) -replace ' min', 'm'), $fS, [System.Drawing.Brushes]::DimGray, $x, $bottom - $bh - 13) }
+                    if ($dayDown[$i] -ge 1) { $g.DrawString(((Format-Minutes $dayDown[$i]) -replace ' min', 'm'), $fS, $brushDim, $x, $bottom - $bh - 13) }
                 }
-                $g.DrawString($day.ToString('dd'), $fS, [System.Drawing.Brushes]::DimGray, $x + 3, $bottom + 3)
-                if ($day.DayOfWeek -eq 'Monday') { $g.DrawString('Mon', $fS, [System.Drawing.Brushes]::Gray, $x + 1, $bottom + 15) }
+                $g.DrawString($day.ToString('dd'), $fS, $brushDim, $x + 3, $bottom + 3)
+                if ($day.DayOfWeek -eq 'Monday') { $g.DrawString('Mon', $fS, $brushDim, $x + 1, $bottom + 15) }
             }
-            $g.DrawLine([System.Drawing.Pens]::Silver, 6, $bottom, 8 + 14 * $bw, $bottom)
+            $g.DrawLine($penLine, 6, $bottom, 8 + 14 * $bw, $bottom)
 
             # Right: stalls by hour.
             $x0 = $half + 40
-            $g.DrawString("Main thread frozen, by hour (last 7 days)", $fT, [System.Drawing.Brushes]::Black, $half + 6, 4)
+            $g.DrawString("Main thread frozen, by hour (last 7 days)", $fT, $brushText, $half + 6, 4)
             $cw = [math]::Max(8, [int](($W - $x0 - 10) / 24)); $ch = 15; $y0 = 26
             for ($r = 0; $r -lt 7; $r++) {
                 $day = $nowC.Date.AddDays($r - 6)
-                $g.DrawString($day.ToString('ddd d'), $fS, [System.Drawing.Brushes]::DimGray, $half + 6, $y0 + $r * $ch + 1)
+                $g.DrawString($day.ToString('ddd d'), $fS, $brushDim, $half + 6, $y0 + $r * $ch + 1)
                 for ($c = 0; $c -lt 24; $c++) {
                     $k = "$r|$c"
                     $rect = New-Object System.Drawing.Rectangle(($x0 + $c * $cw), ($y0 + $r * $ch), ($cw - 1), ($ch - 1))
-                    if (-not $heatSeen[$k]) { $g.FillRectangle([System.Drawing.Brushes]::WhiteSmoke, $rect); continue }
-                    # 0 s = pale green; 10 min frozen in the hour (or more) = deep red.
+                    if (-not $heatSeen[$k]) { $g.FillRectangle($brushTrack, $rect); continue }
+                    # 0 s = faint green; 10 min frozen in the hour (or more) = red.
                     $v = [math]::Min(1.0, [double]$heat[$k] / 600)
-                    $col = $(if ($v -lt 0.5) { [System.Drawing.Color]::FromArgb(255, [int](200 + 110 * $v), [int](230 - 40 * $v), [int](190 - 220 * $v)) }
-                             else { [System.Drawing.Color]::FromArgb(255, [int](255 - 80 * ($v - 0.5)), [int](210 - 340 * ($v - 0.5)), [int](80 - 120 * ($v - 0.5))) })
-                    $br = New-Object System.Drawing.SolidBrush($col); $g.FillRectangle($br, $rect); $br.Dispose()
+                    $br = New-Object System.Drawing.SolidBrush((Get-HeatColor $v)); $g.FillRectangle($br, $rect); $br.Dispose()
                 }
             }
-            for ($c = 0; $c -lt 24; $c += 3) { $g.DrawString(("{0:00}" -f $c), $fS, [System.Drawing.Brushes]::DimGray, $x0 + $c * $cw, $y0 + 7 * $ch + 2) }
-            $g.DrawString("pale = calm, red = frozen 10+ min that hour, gray = no data (hover for details)", $fS, [System.Drawing.Brushes]::Gray, $half + 6, $y0 + 7 * $ch + 18)
+            for ($c = 0; $c -lt 24; $c += 3) { $g.DrawString(("{0:00}" -f $c), $fS, $brushDim, $x0 + $c * $cw, $y0 + 7 * $ch + 2) }
+            $g.DrawString("green = calm, red = frozen 10+ min that hour, gray = no data (hover for details)", $fS, $brushDim, $half + 6, $y0 + 7 * $ch + 18)
             $fT.Dispose(); $fS.Dispose()
         } catch { if (-not $sender.Tag) { $sender.Tag = 'logged'; Log "UPTIME CHART ERROR: $($_.Exception.Message)" } }
     }.GetNewClosure())
@@ -1735,7 +1960,7 @@ function Show-UptimeWindow($again) {
                 $txt += ")"
                 if ($recent.Count -gt 1) { $txt += "   $([char]0x00B7)   median of last $($recent.Count): $(& $fmt $median)" }
                 $lblStart.Text = $txt
-                if ($lastS.Sec -ge 600) { $lblStart.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 60, 0) }
+                if ($lastS.Sec -ge 600) { $lblStart.ForeColor = $colorWarn }
                 $tipLines = @($su | Select-Object -Last 12 | Sort-Object Ready -Descending | ForEach-Object {
                     "{0}  {1}{2}" -f $_.Ready.ToString('ddd MMM d HH:mm'), (& $fmt $_.Sec), $(if ($_.Plugins) { "   ($($_.Plugins), $($_.PluginSec) s)" } else { '' }) })
                 $tipS = New-Object System.Windows.Forms.ToolTip
@@ -1768,10 +1993,10 @@ function Show-UptimeWindow($again) {
         if ($o.Snapshot) { $notes += "snapshot -- double-click" }
         [void]$item.SubItems.Add(($notes -join "; "))
         $item.Tag = [pscustomobject]@{ Snapshot = $o.Snapshot; Start = $o.Start; Over = [bool]$o.End; Counts = $counts }
-        if (-not $counts) { $item.ForeColor = [System.Drawing.Color]::Gray }
-        elseif (-not $o.End) { $item.ForeColor = [System.Drawing.Color]::DarkRed }
-        elseif ($o.Cause -like 'early restart*') { $item.ForeColor = [System.Drawing.Color]::FromArgb(255, 30, 90, 160) }
-        elseif ($o.Cause -like 'blocked*' -or $o.Cause -like 'auto-unblocked*' -or $o.Cause -like 'crash*' -or $o.Cause -like 'gateway stuck*' -or $o.Cause -like 'auto-fixed*') { $item.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 60, 0) }
+        if (-not $counts) { $item.ForeColor = $colorDim }
+        elseif (-not $o.End) { $item.ForeColor = $colorBad }
+        elseif ($o.Cause -like 'early restart*') { $item.ForeColor = $colorInfo }
+        elseif ($o.Cause -like 'blocked*' -or $o.Cause -like 'auto-unblocked*' -or $o.Cause -like 'crash*' -or $o.Cause -like 'gateway stuck*' -or $o.Cause -like 'auto-fixed*') { $item.ForeColor = $colorWarn }
         [void]$list.Items.Add($item)
         if ($again.Start -and $o.Start -eq $again.Start) { $item.Selected = $true; $item.Focused = $true }
     }
@@ -1810,7 +2035,7 @@ function Show-UptimeWindow($again) {
     $lblNote.Location = New-Object System.Drawing.Point(15, 653)
     $lblNote.Size = New-Object System.Drawing.Size(330, 47)
     $lblNote.Anchor = "Bottom, Left, Right"
-    $lblNote.ForeColor = [System.Drawing.Color]::DimGray
+    $lblNote.ForeColor = $colorDim
     $lblNote.Text = "From the watchdog's 5-minute checks$(if ($hist.Since) { " since $($hist.Since.ToString('MMM d, yyyy'))" }) (+-5 min). Not counted: upgrades, and time the PC was asleep or off."
     $lblNote.AutoEllipsis = $true
     $dlg.Controls.Add($lblNote)
@@ -1852,6 +2077,7 @@ function Show-UptimeWindow($again) {
     $dlg.Controls.Add($btnFroze)
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
     if ($again.Next) { Update-UptimeLink }
@@ -1887,7 +2113,7 @@ function Show-DigestViewer {
     $lblTop.Location = New-Object System.Drawing.Point(15, 10)
     $lblTop.Size = New-Object System.Drawing.Size(855, 34)
     $lblTop.Anchor = "Top, Left, Right"
-    $lblTop.ForeColor = [System.Drawing.Color]::DimGray
+    $lblTop.ForeColor = $colorDim
     $lblTop.Text = $(if ($days) { "One row per day, from the watchdog's digest of OpenClaw's own log (OpenClaw deletes yesterday's log; digests are kept 180 days). Select a day for its details." }
                      else { "No digests yet. The watchdog writes one per day to $dir once it's v1.11.0 or later." })
     $dlg.Controls.Add($lblTop)
@@ -1909,7 +2135,7 @@ function Show-DigestViewer {
         [void]$item.SubItems.Add("$($d.errors.warnCount)")
         $h = @($d.hotSpots | Where-Object { $_ }) | Select-Object -First 1
         [void]$item.SubItems.Add($(if ($h) { "{0} ({1:N0}%)" -f (Format-DigestFrame $h.frame), [double]$h.pct } else { '' }))
-        if (($st | Measure-Object seconds -Maximum).Maximum -ge 600 -or [double]$d.stalls.longestSec -ge 60) { $item.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 60, 0) }
+        if (($st | Measure-Object seconds -Maximum).Maximum -ge 600 -or [double]$d.stalls.longestSec -ge 60) { $item.ForeColor = $colorWarn }
         $item.Tag = $d
         [void]$list.Items.Add($item)
     }
@@ -1920,7 +2146,7 @@ function Show-DigestViewer {
     $txt.Size = New-Object System.Drawing.Size(855, 316)
     $txt.Anchor = "Top, Bottom, Left, Right"
     $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Both"; $txt.WordWrap = $false
-    $txt.BackColor = [System.Drawing.Color]::White
+    $txt.BackColor = $colorCard
     $txt.Font = New-Object System.Drawing.Font("Consolas", 9)
     $dlg.Controls.Add($txt)
 
@@ -1969,6 +2195,7 @@ function Show-DigestViewer {
 
     $dlg.Add_Shown({ if ($list.Items.Count) { $list.Items[0].Selected = $true } }.GetNewClosure())
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
 }
@@ -2038,17 +2265,17 @@ function Set-UpdateLinkIdle {
     $linkCheckUpdate.Enabled = $true
     if ($script:newCopy) {
         $linkCheckUpdate.Text = "Restart for v$($script:newCopy.Version)"
-        $linkCheckUpdate.LinkColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0)
+        $linkCheckUpdate.LinkColor = $colorWarn
         $linkCheckUpdate.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
         $toolTip.SetToolTip($linkCheckUpdate, "v$($script:newCopy.Version) is installed, but this window is still running v$toolVersion. Click to restart the tool.")
     } elseif ($script:toolRelease -and (Test-NewerToolVersion $script:toolRelease.Tag)) {
         $linkCheckUpdate.Text = "Update to v$($script:toolRelease.Tag)"
-        $linkCheckUpdate.LinkColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0)
+        $linkCheckUpdate.LinkColor = $colorWarn
         $linkCheckUpdate.Font = New-Object System.Drawing.Font("Segoe UI", 8, [System.Drawing.FontStyle]::Bold)
         $toolTip.SetToolTip($linkCheckUpdate, "v$($script:toolRelease.Tag) is out (you have v$toolVersion). Click to download, verify, and install it.")
     } else {
         $linkCheckUpdate.Text = "Check for updates"
-        $linkCheckUpdate.LinkColor = [System.Drawing.Color]::FromArgb(255, 0, 0, 255)
+        $linkCheckUpdate.LinkColor = $colorLink
         $linkCheckUpdate.Font = New-Object System.Drawing.Font("Segoe UI", 8)
     }
 }
@@ -2066,15 +2293,15 @@ function Start-ToolUpdateCheck([string]$Mode) {
 function Request-ToolUpdateInstall {
     $rel = $script:toolRelease
     if ($script:bgRun) {
-        [System.Windows.Forms.MessageBox]::Show("Wait for the current job to finish first -- installing the update closes this window.", "Update Upgrade Tool for OpenClaw", "OK", "Information") | Out-Null
+        $msgBox.Show("Wait for the current job to finish first -- installing the update closes this window.", "Update Upgrade Tool for OpenClaw", "OK", "Information") | Out-Null
         return
     }
     if (-not $rel.Url) {
-        $open = [System.Windows.Forms.MessageBox]::Show("v$($rel.Tag) is out, but its release has no installer attached.`n`nOpen the release page?", "Update Available", "YesNo", "Information")
+        $open = $msgBox.Show("v$($rel.Tag) is out, but its release has no installer attached.`n`nOpen the release page?", "Update Available", "YesNo", "Information")
         if ($open -eq [System.Windows.Forms.DialogResult]::Yes) { Start-Process $rel.Page }
         return
     }
-    $answer = [System.Windows.Forms.MessageBox]::Show(
+    $answer = $msgBox.Show(
         "Unofficial Upgrade Tool for OpenClaw v$($rel.Tag) is available (you have v$toolVersion).`n`n" +
         "Yes = download it ($([math]::Round($rel.Size / 1MB, 1)) MB), check its SHA-256 against the one GitHub publishes, then close this window, install it silently and reopen the tool.`n" +
         "No = open the release page instead.",
@@ -2129,7 +2356,7 @@ $toolUpdateTimer.Add_Tick({
             $why = $line -replace '^__FAIL__:', ''
             Log "Self-update download failed: $why"
             $lblStatus.Text = "Update download failed -- $why"
-            $lblStatus.ForeColor = [System.Drawing.Color]::Red
+            $lblStatus.ForeColor = $colorBad
             Set-UpdateLinkIdle
         }
         return
@@ -2141,9 +2368,9 @@ $toolUpdateTimer.Add_Tick({
     if ($mode -ne 'manual') { return }
     if (-not $rel) {
         Log "Tool update check failed: $($out -join ' ')"
-        [System.Windows.Forms.MessageBox]::Show("Couldn't check for updates (offline, or GitHub didn't respond in time).", "Check for Updates", "OK", "Warning") | Out-Null
+        $msgBox.Show("Couldn't check for updates (offline, or GitHub didn't respond in time).", "Check for Updates", "OK", "Warning") | Out-Null
     } elseif (-not (Test-NewerToolVersion $rel.Tag)) {
-        [System.Windows.Forms.MessageBox]::Show("You're on the latest version (v$toolVersion).", "Check for Updates", "OK", "Information") | Out-Null
+        $msgBox.Show("You're on the latest version (v$toolVersion).", "Check for Updates", "OK", "Information") | Out-Null
     } else {
         Request-ToolUpdateInstall
     }
@@ -2203,13 +2430,13 @@ function Update-GatewayStatus {
     if (-not $script:openClawMissing) { try { Update-LockHolderCheck -JustWentDown ($wasUp -eq $true -and -not $listening) } catch { Log "LOCK CHECK ERROR: $($_.Exception.Message)" } }
     if ($listening) {
         $lblGateway.Text = [char]0x25CF + "  Gateway: UP  (listening on 127.0.0.1:18789)"
-        $lblGateway.ForeColor = [System.Drawing.Color]::DarkGreen
+        $lblGateway.ForeColor = $colorGood
     } elseif ($script:openClawMissing -or $script:openClawNew) {
         $lblGateway.Text = [char]0x25CF + "  Gateway: none yet  (it comes with OpenClaw's setup)"
-        $lblGateway.ForeColor = [System.Drawing.Color]::DimGray
+        $lblGateway.ForeColor = $colorDim
     } else {
         $lblGateway.Text = [char]0x25CF + "  Gateway: DOWN  (not listening on 18789)"
-        $lblGateway.ForeColor = [System.Drawing.Color]::DarkRed
+        $lblGateway.ForeColor = $colorBad
     }
     # Real incident: the watchdog got manually disabled, forgotten about, and the gateway sat
     # down for 144 minutes with nothing trying to recover it. $script:watchdogDisabled is a cache
@@ -2219,7 +2446,7 @@ function Update-GatewayStatus {
     # can't silently disappear between those refreshes the way an un-cached version would.
     if ($script:watchdogDisabled) {
         $lblGateway.Text += "   |   WATCHDOG OFF -- won't auto-recover"
-        $lblGateway.ForeColor = [System.Drawing.Color]::DarkOrange
+        $lblGateway.ForeColor = $colorWarn
     }
     # The watchdog's early warning: up, but its main thread frozen much of the last 10 minutes.
     $script:struggling = $null
@@ -2230,9 +2457,11 @@ function Update-GatewayStatus {
                 $script:struggling = [pscustomobject]@{ Since = [datetime]$ws.struggleSince; Sec = $(if ($ws.PSObject.Properties['stallSec10']) { [int]$ws.stallSec10 } else { 0 }) }
                 if (-not $script:watchdogDisabled) {
                     $lblGateway.Text = [char]0x25CF + "  Gateway: UP but struggling  (frozen $($script:struggling.Sec)s of the last 10 min)"
-                    $lblGateway.ForeColor = [System.Drawing.Color]::DarkOrange
+                    $lblGateway.ForeColor = $colorWarn
                 }
             }
+            # It runs with the settings from before, and won't start again with these.
+            if ((Get-ConfigMistake $ws) -and -not $script:watchdogDisabled) { $lblGateway.Text = [char]0x25CF + "  Gateway: UP, but its settings have a mistake"; $lblGateway.ForeColor = $colorWarn }
         } catch {}
     }
     Update-TrayStatus
@@ -2308,25 +2537,25 @@ function Show-LockHolder($h) {
             $from = $(if ($h.Launcher) { " from $($h.Launcher)" } else { "" })
             $text = [char]0x26A0 + " Blocked by openclaw $($h.Kind) (PID $($h.Pid))$from, since $(Format-ShortTime $h.Started)"
             $tip = "$text`n`nWith the gateway down, OpenClaw commands run OpenClaw themselves and hold its state lock, so no gateway can start until they exit."
-            $lblLockHolder.ForeColor = [System.Drawing.Color]::DarkRed
+            $lblLockHolder.ForeColor = $colorBad
             $btnStopLockHolder.Visible = $true
         }
         'gateway' {
             $text = "Gateway process (PID $($h.Pid)) holds the lock -- still starting up? Since $(Format-ShortTime $h.Started)"
             $tip = "$text`n`nCold starts on this machine have taken several minutes. If it never comes up, use Restart Gateway."
-            $lblLockHolder.ForeColor = [System.Drawing.Color]::DimGray
+            $lblLockHolder.ForeColor = $colorDim
             $btnStopLockHolder.Visible = $false
         }
         'stale' {
             $text = [char]0x26A0 + " A gateway that's gone (PID $($h.Pid)) left its lock behind$(if ($h.NowIs) { "; that number is $($h.NowIs)'s now" })"
             $tip = "$text`n`nThe watchdog removes such a lock and starts the gateway again. Diagnose does it right away."
-            $lblLockHolder.ForeColor = [System.Drawing.Color]::DarkRed
+            $lblLockHolder.ForeColor = $colorBad
             $btnStopLockHolder.Visible = $false
         }
         default {
             $text = "Nothing holds the gateway lock -- the gateway just isn't running."
             $tip = "$text`n`nThe watchdog restarts it after 8 minutes down, or use Restart Gateway now."
-            $lblLockHolder.ForeColor = [System.Drawing.Color]::DimGray
+            $lblLockHolder.ForeColor = $colorDim
             $btnStopLockHolder.Visible = $false
         }
     }
@@ -2353,7 +2582,7 @@ $lockTimer.Add_Tick({
             $msg = $s.Substring(9)
             Append-Log "[$(Get-Date -Format 'HH:mm:ss')] Lock holder: $msg"
             $lblStatus.Text = "Lock holder: $msg"
-            $lblStatus.ForeColor = $(if ($msg -like 'stopped*') { [System.Drawing.Color]::Green } else { [System.Drawing.Color]::DarkOrange })
+            $lblStatus.ForeColor = $(if ($msg -like 'stopped*') { $colorGood } else { $colorWarn })
         } elseif ($s -like "__START__:*") {
             Append-Log "[$(Get-Date -Format 'HH:mm:ss')] Gateway: $($s.Substring(10))"
         } elseif ($o -is [psobject] -and $o.PSObject.Properties['State']) {
@@ -2380,7 +2609,7 @@ $btnStopLockHolder.Add_Click({
         $script:lockRun = $null
     }
     $from = $(if ($h.Launcher) { ", started by $($h.Launcher)" } else { "" })
-    $answer = [System.Windows.Forms.MessageBox]::Show(
+    $answer = $msgBox.Show(
         "Stop openclaw $($h.Kind) (PID $($h.Pid))$from, and start the gateway?`n`n" +
         "While the gateway is down, OpenClaw commands like this one run OpenClaw themselves and hold its state lock, so the gateway can't start until they finish.`n`n" +
         "Whatever it was doing (for example sending a message) is cancelled. The program that started it may try again once the gateway is up.",
@@ -2424,17 +2653,17 @@ function Update-WatchdogButton {
         if ($t.State -eq "Disabled") {
             $btnToggleWatchdog.Text = [char]0x25CF + " &Watchdog: OFF"
             $toolTip.SetToolTip($btnToggleWatchdog, "The auto-restart watchdog is OFF -- click to turn it back on. If the gateway goes down, nothing restarts it while it's off.")
-            $btnToggleWatchdog.ForeColor = [System.Drawing.Color]::DarkRed
+            $btnToggleWatchdog.ForeColor = $colorBad
             $script:watchdogDisabled = $true
         } else {
             $btnToggleWatchdog.Text = [char]0x25CF + " &Watchdog: ON"
             $toolTip.SetToolTip($btnToggleWatchdog, "The auto-restart watchdog is ON -- click to turn it off. Every action below pauses and resumes it automatically; turn it off only to leave it off on purpose.")
-            $btnToggleWatchdog.ForeColor = [System.Drawing.Color]::DarkGreen
+            $btnToggleWatchdog.ForeColor = $colorGood
             $script:watchdogDisabled = $false
         }
     } else {
         $btnToggleWatchdog.Text = "Watchdog: not found"
-        $btnToggleWatchdog.ForeColor = [System.Drawing.Color]::Gray
+        $btnToggleWatchdog.ForeColor = $colorDim
         $script:watchdogDisabled = $false
     }
     # Re-render the gateway label immediately with the fresh cached value, rather than waiting
@@ -2481,12 +2710,12 @@ function Update-BackupStats {
         $s = Get-BackupStatus; $on = (Get-BackupSettings).enabled
         if ($newest) {
             $lblBackups.Text = "Backups: $(@($files).Count), newest $($newest.LastWriteTime.ToString('MMM d')) ($(Format-Ago $newest.LastWriteTime))"
-            if (((Get-Date) - $newest.LastWriteTime).TotalDays -gt 14) { $lblBackups.ForeColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0) }
+            if (((Get-Date) - $newest.LastWriteTime).TotalDays -gt 14) { $lblBackups.ForeColor = $colorWarn }
         } else {
             $lblBackups.Text = "Backups: none yet"
-            $lblBackups.ForeColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0)
+            $lblBackups.ForeColor = $colorWarn
         }
-        if ($on -and $s -and "$($s.error)") { $lblBackups.Text += " -- last one FAILED"; $lblBackups.ForeColor = [System.Drawing.Color]::DarkRed }
+        if ($on -and $s -and "$($s.error)") { $lblBackups.Text += " -- last one FAILED"; $lblBackups.ForeColor = $colorBad }
     } elseif (Test-Path $backupDir) {
         $lblBackups.Text = "Backups: ERROR -- $backupDir exists but is a file, not a folder"
     } else {
@@ -2528,6 +2757,8 @@ $statusTimer.Interval = 10000
 $statusTimer.Add_Tick({
     try { Update-GatewayStatus } catch { Log "STATUS TIMER ERROR: $($_.Exception.Message)" }
     try { Update-SpeedKeeper } catch { Log "FULL SPEED ERROR: $($_.Exception.Message)" }
+    # Windows changed over to dark, or back
+    try { if ($script:themeMode -eq 'Windows' -and $script:themeNow -ne "$($script:themeFamily)/$((Get-WindowsMode) -eq 'Dark')" -and -not [System.Windows.Forms.SystemInformation]::HighContrast) { Set-Theme $script:themeFamily 'Windows' } } catch { Log "THEME ERROR: $($_.Exception.Message)" }
 })
 $statusTimer.Start()
 
@@ -3151,13 +3382,13 @@ function Update-UpdateBanner([string]$curText, [string]$latestText) {
     if ($curV -and $latestV -and $latestV -gt $curV) {
         $script:latestVersion = "$latestV"
         $lblLatest.Text = "$(Get-LineName): $latestV  -- update available"
-        $lblLatest.ForeColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0)
+        $lblLatest.ForeColor = $colorWarn
         $lblLatest.Font = New-Object System.Drawing.Font($lblLatest.Font, [System.Drawing.FontStyle]::Bold)
         $linkWhatsNew.Visible = $true
         if ($Version -eq "latest") { $btnUpgrade.Text = "&Upgrade to $latestV" }
     } elseif ($curV -and $latestV) {
         $lblLatest.Text = "$(Get-LineName): $latestV  $(if ($script:releaseLine -ne 'latest' -and $curV -gt $latestV) { '(yours is newer)' } else { "(you're up to date)" })"
-        $lblLatest.ForeColor = [System.Drawing.Color]::Green
+        $lblLatest.ForeColor = $colorGood
         $lblLatest.Font = New-Object System.Drawing.Font($lblLatest.Font, [System.Drawing.FontStyle]::Regular)
         $btnUpgrade.Text = "&Upgrade Now"
     }
@@ -3184,7 +3415,7 @@ function Start-SecurityLookup([string]$Current, [string]$Latest) {
 function Update-SecurityLink {
     $s = $script:security; $n = $(if ($s) { @($s.Open).Count + $(if ($s.Node) { 1 } else { 0 }) } else { 0 })
     $linkSecurity.Text = $(if ($n -gt 99) { "Security (99+)" } elseif ($n) { "Security ($n)" } else { 'Security' }); $linkSecurity.Font = $(if ($n) { $fontFooterBold } else { $linkAbout.Font })
-    $linkSecurity.LinkColor = $(if ($n) { [System.Drawing.Color]::FromArgb(255, 200, 100, 0) } else { $linkAbout.LinkColor })
+    $linkSecurity.LinkColor = $(if ($n) { $colorWarn } else { $colorLink })
     $say = @($(if ($s -and $s.Says) { "OpenClaw here has $($s.Says)." }), $(if ($s -and $s.Node) { "Node.js $($s.Node) closes security holes that yours has." })) | Where-Object { $_ }
     $toolTip.SetToolTip($linkSecurity, $(if ($say) { "$($say -join ' ') Click to see what they are and what to do." } else { "Known security holes, who else can read OpenClaw's data, and what OpenClaw's own security check says." }))
     if ($s -and $s.Closes -and $script:latestVersion -and (ConvertTo-PlainVersion $s.Latest) -eq (ConvertTo-PlainVersion $script:latestVersion)) { $lblLatest.Text = "$(Get-LineName): $($script:latestVersion)  -- fixes $($s.Closes) security hole$(if ($s.Closes -ne 1) { 's' })" }
@@ -3457,7 +3688,7 @@ function Show-MainWindow {
 
 function Exit-Tool {
     if ($script:bgRun) {
-        $a = [System.Windows.Forms.MessageBox]::Show(
+        $a = $msgBox.Show(
             "A job is still running ($($lblStatus.Text)).`n`nIt runs inside this tool, so exiting now stops it partway -- for an upgrade that can leave OpenClaw half-installed or the gateway stopped.`n`nExit anyway?",
             "Exit Upgrade Tool for OpenClaw?", "YesNo", "Warning")
         if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { return }
@@ -3544,7 +3775,7 @@ $form.Add_FormClosing({
             return
         }
         if ($script:bgRun -and -not $script:reallyExit) {
-            $a = [System.Windows.Forms.MessageBox]::Show(
+            $a = $msgBox.Show(
                 "A job is still running ($($lblStatus.Text)).`n`nIt runs inside this tool, so closing now stops it partway -- for an upgrade that can leave OpenClaw half-installed or the gateway stopped.`n`nClose anyway?",
                 "Close Upgrade Tool for OpenClaw?", "YesNo", "Warning")
             if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { $e.Cancel = $true }
@@ -3634,10 +3865,10 @@ function Request-ToolRestart {
         $v = $script:newCopy.Version
         $busy = $(if ($script:bgRun) { "A job is still running" } elseif ($script:health) { "The health check after the last upgrade is still running" } elseif ($script:autoRun) { "The overnight upgrade check is still running" })
         if ($busy) {
-            [void][System.Windows.Forms.MessageBox]::Show("v$v of this tool is installed, but this window is still running v$toolVersion.`n`n$busy, so restart it after that: the orange link at the bottom right.", "Restart Upgrade Tool for OpenClaw", "OK", "Information")
+            [void]$msgBox.Show("v$v of this tool is installed, but this window is still running v$toolVersion.`n`n$busy, so restart it after that: the orange link at the bottom right.", "Restart Upgrade Tool for OpenClaw", "OK", "Information")
             return
         }
-        $a = [System.Windows.Forms.MessageBox]::Show("v$v of this tool is installed, but this window is still running v$toolVersion.`n`nRestart the tool now? The gateway isn't touched.", "Restart Upgrade Tool for OpenClaw", "YesNo", "Question")
+        $a = $msgBox.Show("v$v of this tool is installed, but this window is still running v$toolVersion.`n`nRestart the tool now? The gateway isn't touched.", "Restart Upgrade Tool for OpenClaw", "YesNo", "Question")
         if ($a -eq [System.Windows.Forms.DialogResult]::Yes) { Restart-Tool }
     } finally { $script:restartAsking = $false }
 }
@@ -3655,6 +3886,111 @@ function Show-JobFinishedNotice([string]$verb, [string]$statusText, [bool]$ok) {
     $tipIcon = $(if ($ok) { [System.Windows.Forms.ToolTipIcon]::Info } else { [System.Windows.Forms.ToolTipIcon]::Warning })
     Show-TrayBalloon "OpenClaw: $verb finished" $statusText $tipIcon
 }
+
+# OpenClaw's settings file: reading it, comparing two versions, and keeping copies. The same functions as in
+# gateway-watchdog.ps1 -- keep them in step (a test compares them).
+$configSrc = @'
+# Every setting in OpenClaw's settings file, as path -> value, the way OpenClaw reads it: comments, commas
+# after the last entry, names without quotes and single quotes are fine. Throws, with the line, where it's broken.
+$settingToken = New-Object regex '\G(?:\s+|//[^\r\n]*|/\*[\s\S]*?\*/|(?<p>[{}\[\]:,])|(?<s>"(?:\\[\s\S]|[^"\\\r\n])*"|''(?:\\[\s\S]|[^''\\\r\n])*'')|(?<w>[^\s{}\[\]:,"''/]+))', 'Compiled'
+function ConvertTo-SettingList([string]$Text) {
+    $Text = $Text.TrimStart([char]0xFEFF); $all = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal)
+    $open = New-Object System.Collections.Generic.Stack[object]; $in = $null; $want = 'value'; $at = 0
+    $fail = { param($What) throw "line $(1 + $Text.Substring(0, [math]::Min($at, $Text.Length)).Split("`n").Count - 1): $What" }
+    $path = { if (-not $in) { '' } elseif ($in.List) { "$($in.Path)[$($in.N)]" } elseif ($in.Path) { "$($in.Path).$($in.Key)" } else { $in.Key } }
+    while ($at -lt $Text.Length) {
+        $m = $settingToken.Match($Text, $at); if (-not $m.Success) { & $fail "can't be read from '$($Text[$at])' on" }
+        $g = $m.Groups; $c = $g['p'].Value; $str = $g['s'].Success; $v = $(if ($str) { $g['s'].Value } else { $g['w'].Value })
+        if (-not $c -and -not $v) { $at += $m.Length; continue }
+        if ($want -eq 'end') { & $fail 'something comes after the end' }
+        if ($c -eq '}' -or $c -eq ']') {
+            if (-not $in -or $in.List -ne ($c -eq ']') -or $want -eq 'colon' -or ($want -eq 'value' -and -not $in.List)) { & $fail "'$c' where something else belongs" }
+            if ($in.List -and $want -eq 'next') { $in.N++ }
+            if ($in.List) { $all["$($in.Path)[]"] = "$($in.N)" } elseif ($in.Empty -and $in.Path) { $all[$in.Path] = '{}' }
+            [void]$open.Pop(); $in = $(if ($open.Count) { $open.Peek() }); $want = $(if ($in) { 'next' } else { 'end' })
+        } elseif ($want -eq 'next') {
+            if ($c -ne ',') { & $fail 'a comma is missing before this' }
+            if ($in.List) { $in.N++; $want = 'value' } else { $want = 'key' }
+        } elseif ($want -eq 'key') {
+            if ($c) { & $fail "'$c' where a name belongs" }
+            $in.Key = $(if ($str) { $v.Substring(1, $v.Length - 2) } else { $v }); $in.Empty = $false; $want = 'colon'
+        } elseif ($want -eq 'colon') {
+            if ($c -ne ':') { & $fail "a colon is missing after '$($in.Key)'" }; $want = 'value'
+        } elseif ($c -eq '{' -or $c -eq '[') {
+            $in = [pscustomobject]@{ Path = (& $path); List = ($c -eq '['); N = 0; Key = ''; Empty = $true }; $open.Push($in); $want = $(if ($c -eq '[') { 'value' } else { 'key' })
+        } elseif ($c) { & $fail "'$c' where a value belongs" }
+        else {
+            if (-not $in) { & $fail 'no settings in it' }
+            if ($str) { $v = '"' + $v.Substring(1, $v.Length - 2) + '"' } elseif ($v -cnotmatch '^([+-]?(0x[\da-fA-F]+|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|Infinity|NaN)|true|false|null)$') { & $fail "'$($v.Substring(0, [math]::Min(20, $v.Length)))' isn't a value" }
+            $all[(& $path)] = $v; $want = 'next'
+        }
+        $at += $m.Length
+    }
+    if ($want -ne 'end') { & $fail $(if ($in) { "the end is missing ('$(if ($in.List) { ']' } else { '}' })')" } else { 'the file is empty' }) }
+    , $all
+}
+# What's different in $New: one entry per setting, or per group of them that came or went as a whole. Values
+# are private: only switches, plain numbers and a few harmless words come along, for this tool's window.
+$settingShow = '(?i)(^|\.)(primary|mode|bind|policy|dmPolicy|groupPolicy|level|consoleLevel|consoleStyle|channel|thinkingDefault|scope|dmScope|transport|backend|engine|streaming)$'
+function Compare-SettingList($Old, $New) {
+    $above = { param($List) $s = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal); foreach ($k in $List.Keys) { for ($i = $k.IndexOfAny('.['); $i -gt 0; $i = $k.IndexOfAny('.[', $i + 1)) { [void]$s.Add($k.Substring(0, $i)) }; [void]$s.Add($k) }; , $s }
+    $inOld = & $above $Old; $inNew = & $above $New; $seen = @{}; $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($side in 'changed', 'removed') {
+        $from = $(if ($side -eq 'changed') { $New } else { $Old }); $to = $(if ($side -eq 'changed') { $Old } else { $New }); $there = $(if ($side -eq 'changed') { $inOld } else { $inNew })
+        foreach ($k in $from.Keys) {
+            if ($k -match '^(meta|wizard)([.\[]|$)' -or ($to.Contains($k) -and $to[$k] -ceq $from[$k])) { continue }
+            $kind = 'changed'; $n = $k
+            # A list that got longer or shorter is one change, and so is any change of a list of plain values.
+            for ($i = $k.IndexOf('['); $i -gt 0; $i = $k.IndexOf('[', $i + 1)) { $l = $k.Substring(0, $i) + '[]'; if ("$($Old[$l])" -ne "$($New[$l])") { $n = $k.Substring(0, $i); break } }
+            if ($n -eq $k) { $n = $n -replace '\[\d*\]$', '' }
+            # An empty group that got its first setting, or lost its last one: that setting says it all.
+            if ($from[$k] -eq '{}' -and $there.Contains($k)) { continue }
+            for ($i = $n.IndexOf('.'); $true; $i = $n.IndexOf('.', $i + 1)) { $p = $(if ($i -lt 0) { $n } else { $n.Substring(0, $i) }); if (-not $there.Contains($p)) { $n = $p; $kind = $(if ($side -eq 'changed') { 'added' } else { 'removed' }); break }; if ($i -lt 0) { break } }
+            if (-not $names.Add($n)) { continue }
+            $w = @(foreach ($x in $Old[$k], $New[$k]) { $x = "$x"; if ($n -ne $k -or $k -match '(?i)token|secret|passw|key|pin$|code$|auth') { '' } elseif ($x -match '^(true|false|-?\d{1,6}(\.\d+)?)$') { $x } elseif ($k -match $settingShow -and $x -match '^"[\w./: -]{1,60}"$') { $x.Trim('"') } else { '' } })
+            [pscustomobject]@{ Name = $n; Kind = $kind; Old = $w[0]; New = $w[1] }
+        }
+    }
+}
+# The names for a log line or an alert: few, short, and without anything that could be a phone number or an address.
+function Format-SettingNames($Changes, [int]$Max = 3) {
+    $n = @($Changes | ForEach-Object { ($_.Name -replace '\+?\d{6,}', '#' -replace '[^\s."\[\]]+@[^\s"\[\]]+', '#') } | Select-Object -Unique); if (-not $n) { return '' }
+    $s = @($n | Select-Object -First $Max | ForEach-Object { $(if ($_.Length -gt 70) { $_.Substring(0, 67) + '...' } else { $_ }) }) -join ', '
+    if ($n.Count -gt $Max) { "$s and $($n.Count - $Max) more" } else { $s }
+}
+function Get-OpenClawConfigPath {
+    if ($env:OPENCLAW_CONFIG_PATH) { return $env:OPENCLAW_CONFIG_PATH -replace '^~(?=[\\/])', $env:USERPROFILE.Replace('$', '$$') }
+    if ($env:OPENCLAW_STATE_DIR) { return "$($env:OPENCLAW_STATE_DIR -replace '^~(?=[\\/])', $env:USERPROFILE.Replace('$', '$$'))\openclaw.json" }
+    "$env:USERPROFILE\.openclaw\openclaw.json"
+}
+function Read-SharedBytes([string]$Path) { $s = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete'); try { $m = New-Object IO.MemoryStream; $s.CopyTo($m); , $m.ToArray() } finally { $s.Dispose() } }
+function Get-BytesHash([byte[]]$Bytes) { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($Bytes)).Replace('-', '') }
+# The copies hold the same keys as the original: next to it, and for nobody who can't read that one.
+$configCopyName = '^\d{4}-\d\d-\d\d_\d{6}_(first|openclaw|edit|back)\.json$'
+function Save-ConfigCopy([byte[]]$Bytes, [datetime]$At, [string]$By, [int]$Keep = 60) {
+    $dir = "$env:USERPROFILE\.openclaw\config-history"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    while (@(Get-ChildItem -LiteralPath $dir -Filter "$($At.ToString('yyyy-MM-dd_HHmmss'))_*.json").Count) { $At = $At.AddSeconds(1) }
+    $to = "$dir\$($At.ToString('yyyy-MM-dd_HHmmss'))_$By.json"; [IO.File]::WriteAllBytes($to, [byte[]]@())
+    try { $acl = Get-Acl -LiteralPath (Get-OpenClawConfigPath) -ErrorAction Stop; if ($acl.AreAccessRulesProtected) { $own = New-Object Security.AccessControl.FileSecurity; $own.SetSecurityDescriptorSddlForm($acl.GetSecurityDescriptorSddlForm('Access'), 'Access'); Set-Acl -LiteralPath $to -AclObject $own -ErrorAction Stop } } catch {}
+    [IO.File]::WriteAllBytes($to, $Bytes); [IO.File]::SetLastWriteTime($to, $At)
+    @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match $configCopyName } | Sort-Object Name -Descending | Select-Object -Skip $Keep) | Remove-Item -Force -ErrorAction SilentlyContinue
+    $to
+}
+# What OpenClaw itself says about a settings file. Known = $false: it couldn't say this time.
+function Test-OpenClawConfig([string]$Path, [int]$MaxSec = 60) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'cmd.exe', '/d /c openclaw config validate --json 2>nul'
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true; $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    if ($Path -ne (Get-OpenClawConfigPath)) { $psi.EnvironmentVariables['OPENCLAW_CONFIG_PATH'] = $Path }
+    $j = $null
+    try {
+        $p = [System.Diagnostics.Process]::Start($psi); $out = $p.StandardOutput.ReadToEndAsync()
+        if ($out.Wait($MaxSec * 1000)) { $j = $out.Result.Substring($out.Result.IndexOf('{')) | ConvertFrom-Json } else { & taskkill.exe /T /F /PID $p.Id 2>$null | Out-Null }
+    } catch {}
+    $why = @(foreach ($i in @($j.issues | Where-Object { $_ })) { $w = "$($i.path)" -replace '^<root>$', ''; "$(if ($w) { "${w}: " })$($i.message)" -replace '\+?\d{6,}', '#' -replace '[\w.:~+/=-]{40,}', '(...)' })
+    [pscustomobject]@{ Known = [bool]($j -and ($j.valid -eq $true -or $why)); Valid = $j.valid -eq $true; Why = $why }
+}
+'@
+. ([scriptblock]::Create($configSrc))
 
 # =============================================================================================
 # --- Phone alerts (Discord webhook) ------------------------------------------------------------
@@ -3747,7 +4083,7 @@ function Update-HealthLabel {
                elseif ($h.DownSince) { "NOT answering for $([int]((Get-Date) - $h.DownSince).TotalMinutes) min" }
                else { "starting" })
     $lblStatus.Text = "Checking OpenClaw $($h.To) after the $($h.Kind): gateway $state ($([int]$mins) min in)."
-    $lblStatus.ForeColor = $(if ($h.DownSince -and ($h.Ready -or -not $h.Phases)) { [System.Drawing.Color]::DarkOrange } else { $colorText })
+    $lblStatus.ForeColor = $(if ($h.DownSince -and ($h.Ready -or -not $h.Phases)) { $colorWarn } else { $colorText })
 }
 
 # How long a start-up may take: half as long again as the slowest of the last 10, 25 to 60 minutes.
@@ -3864,7 +4200,7 @@ $chanTimer.Add_Tick({
         $names = Join-Names @($lost | ForEach-Object { $_.Name }); $why = @($lost | ForEach-Object { "$($_.Name): $($_.Why)" }) -join '; '
         Log "Channel check: NOT connected after the $($c.Kind): $names"; Write-RunMarker "---- Channels: NOT connected since the $($c.Kind): $why ----"
         $is = $(if ($lost.Count -gt 1) { "aren't" } else { "isn't" })
-        if ($mine) { $lblStatus.Text = "OpenClaw $($c.Version) runs, but $names $is connected. Diagnose && Fix says why."; $lblStatus.ForeColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0) }
+        if ($mine) { $lblStatus.Text = "OpenClaw $($c.Version) runs, but $names $is connected. Diagnose && Fix says why."; $lblStatus.ForeColor = $colorWarn }
         Show-TrayBalloon "$names $is connected" "It was before the $($c.Kind) to OpenClaw $($c.Version). $why" ([System.Windows.Forms.ToolTipIcon]::Warning)
         Send-Alert 'upgrades' "$names $is connected since the $($c.Kind) to OpenClaw $($c.Version)" "The gateway itself runs. Diagnose & Fix in the upgrade tool says more."
     } catch { Log "CHANNEL CHECK ERROR: $($_.Exception.Message)" }
@@ -3881,7 +4217,7 @@ function Complete-HealthWatch([bool]$Healthy, [string]$Why) {
         Log "Health check: OpenClaw $($h.To) healthy"
         Write-RunMarker "---- Health check passed: OpenClaw $($h.To) healthy ----"
         $lblStatus.Text = "OpenClaw $($h.To) is healthy after the $($h.Kind)$(if ($off) { " ($off)" })."
-        $lblStatus.ForeColor = [System.Drawing.Color]::Green
+        $lblStatus.ForeColor = $colorGood
         if (-not (Test-WindowInFront)) { Show-TrayBalloon "OpenClaw $($h.To) looks healthy" $msg ([System.Windows.Forms.ToolTipIcon]::Info) }
         Send-Alert 'upgrades' "OpenClaw $($h.To) is running well" $msg
         Start-ChannelCheck "$($h.To)" "$($h.Kind)"
@@ -3891,7 +4227,7 @@ function Complete-HealthWatch([bool]$Healthy, [string]$Why) {
     Log "Health check FAILED: $msg"
     Write-RunMarker "---- Health check FAILED: $msg ----"
     $lblStatus.Text = "OpenClaw $($h.To) is NOT healthy -- the gateway $Why."
-    $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.ForeColor = $colorBad
     $canRollBack = ($h.Kind -eq 'upgrade' -and $h.From -and $h.From -ne $h.To)
     if (-not $canRollBack) {
         Show-TrayBalloon "OpenClaw $($h.To) isn't healthy" "$msg Open the tool to check." ([System.Windows.Forms.ToolTipIcon]::Warning)
@@ -3917,16 +4253,16 @@ function Complete-HealthWatch([bool]$Healthy, [string]$Why) {
     if ($cant) {
         Send-Alert 'upgrades' "OpenClaw $($h.To) is NOT healthy" $msg
         Show-MainWindow
-        [System.Windows.Forms.MessageBox]::Show("$msg`n`nThe watchdog keeps trying to restart the gateway.", "Upgrade health check failed", "OK", "Warning") | Out-Null
+        $msgBox.Show("$msg`n`nThe watchdog keeps trying to restart the gateway.", "Upgrade health check failed", "OK", "Warning") | Out-Null
         return
     }
     Send-Alert 'upgrades' "OpenClaw $($h.To) is NOT healthy" "$msg The tool is offering to roll back to $($h.From)."
     Show-MainWindow
-    $a = [System.Windows.Forms.MessageBox]::Show(
+    $a = $msgBox.Show(
         "OpenClaw $($h.To) doesn't look healthy: the gateway $Why.`n`nRoll back to $($h.From) now? $(if ($from) { "It can't read the data as it is now ($($back.Why)), so OpenClaw's data from just before the upgrade ($($back.At.ToString('MMM d, h:mm tt'))) comes back with it. Chats since then are set aside in a folder." } else { "It runs the same sequence as an upgrade (backup, stop, put $($h.From) in place, doctor --fix, restart)." }) Then the health is checked again.`n`nNo = leave $($h.To) installed (the watchdog keeps trying to restart the gateway).",
         "Upgrade health check failed", "YesNo", "Warning")
     if ($a -eq [System.Windows.Forms.DialogResult]::Yes) {
-        if ($script:bgRun) { [System.Windows.Forms.MessageBox]::Show("Another job is running -- use Rollback when it finishes.", "Rollback", "OK", "Information") | Out-Null; return }
+        if ($script:bgRun) { $msgBox.Show("Another job is running -- use Rollback when it finishes.", "Rollback", "OK", "Information") | Out-Null; return }
         Start-OpenClawJob 'rollback' $h.From $false $false $from
     }
 }
@@ -3990,7 +4326,7 @@ function Set-StartupTask([bool]$On) {
     $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
     $trigger.Delay = 'PT30S'
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
-    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -Priority 5   # like the watchdog's
     Register-ScheduledTask -TaskName $startupTaskName -Action $action -Trigger $trigger -Principal $principal -Settings $set `
         -Description 'Starts the Unofficial Upgrade Tool for OpenClaw hidden in the tray at logon: gateway status, update notices, overnight upgrades, weekly report.' -Force | Out-Null
     Log "Start with Windows: on ($PSCommandPath)"
@@ -4051,7 +4387,7 @@ $autoTimer.Add_Tick({
     $resolved = $pre.Resolved; $installed = $pre.Installed; $strays = $pre.Strays; $warn = $pre.Warn; $published = $pre.Published; $warnLines = @($pre.WarnLines); $busy = $pre.Busy
     $a.Run.PS.Dispose()
     $tv = ConvertTo-PlainVersion $resolved; $iv = ConvertTo-PlainVersion $installed
-    $say = { param($m) Log "Overnight upgrade: $m"; if ($a.Manual) { [System.Windows.Forms.MessageBox]::Show($m, "Overnight upgrade", "OK", "Information") | Out-Null } }
+    $say = { param($m) Log "Overnight upgrade: $m"; if ($a.Manual) { $msgBox.Show($m, "Overnight upgrade", "OK", "Information") | Out-Null } }
     if (-not $tv -or -not $iv -or $warn -lt 0) {
         & $say "couldn't finish the pre-flight check (npm unreachable?) -- nothing changed."
         Send-Alert 'upgrades' 'Overnight upgrade skipped' "The pre-flight check couldn't finish (installed: $installed, latest: $resolved)."
@@ -4118,6 +4454,7 @@ $ev = @{ restarts = 0; unblocks = 0; stuck = 0; struggling = 0; preempt = 0 }
 $versions = New-Object System.Collections.Generic.List[string]
 $releases = New-Object System.Collections.Generic.List[string]
 $cut = New-Object System.Collections.Generic.List[string]
+$changed = New-Object System.Collections.Generic.List[string]   # OpenClaw's settings
 $jobs = [ordered]@{}   # OpenClaw's scheduled jobs that were in trouble -> works again
 $gone = [ordered]@{}   # channel -> how often and how long it wasn't connected while the gateway ran
 foreach ($f in @(Get-ChildItem "$env:USERPROFILE\.openclaw\logs" -Filter 'watchdog-*.log' -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 2)) {
@@ -4139,6 +4476,7 @@ foreach ($f in @(Get-ChildItem "$env:USERPROFILE\.openclaw\logs" -Filter 'watchd
         }
         elseif ($m -match '^CHANNEL: (.+) is connected again\.') { $c = $gone[$Matches[1]]; if ($c -and $c.Since) { $c.Min += ($t - $c.Since).TotalMinutes; $c.Since = $null } }
         elseif ($m -match "^JOB: '(.+?)' (works again\.$)?") { $jobs[$Matches[1]] = [bool]$Matches[2] }
+        elseif ($m -match '^CONFIG: openclaw\.json was changed at .+? \((by OpenClaw itself|by hand or by another program|an earlier version, put back)\)(: .+?)?\.$') { $changed.Add("$($t.ToString('ddd MMM d h:mm tt')), $($Matches[1])$($Matches[2])") }
         elseif ($m -match "^CUT OFF: (.+?)( from .*)? didn't finish") { $cut.Add("$($t.ToString('ddd MMM d h:mm tt')): $($Matches[1])") }
         elseif ($m -match '^UPDATE: OpenClaw (\S+) is available' -and -not ($releases | Where-Object { $_ -like "$($Matches[1]) *" })) { $releases.Add("$($Matches[1]) (noticed $($t.ToString('ddd MMM d')))") }
     }
@@ -4154,7 +4492,7 @@ if ($RunsLog -and (Test-Path $RunsLog)) {
     }
 }
 $installedNow = ''
-try { $installedNow = "$((Get-Content "$env:APPDATA\npm\node_modules\openclaw\package.json" -Raw | ConvertFrom-Json).version)" } catch {}
+try { $installedNow = "$((Get-Content "$env:APPDATA\npm\node_modules\openclaw\package.json" -Raw -ErrorAction Stop | ConvertFrom-Json).version)" } catch {}
 
 $pct = { param($p) if ($null -eq $p) { 'n/a' } else { '{0:N2}%' -f $p } }
 $n = $week.Outages.Count
@@ -4174,6 +4512,17 @@ $md.Add("- **Struggling episodes** (gateway up but frozen much of the time): $($
 $lost = @(foreach ($k in $gone.Keys) { $c = $gone[$k]; "$k $(if ($c.N -eq 1) { 'once' } else { "$($c.N) times" }), $(Format-Minutes ($c.Min + $(if ($c.Since) { ($now - $c.Since).TotalMinutes } else { 0 })))$(if ($c.Since) { ' and still gone' })" }) -join '; '
 if ($lost) { $md.Add("- **Lost channels** (the gateway ran, but they weren't connected): $lost") }
 if ($jobs.Count) { $md.Add("- **Scheduled jobs in trouble:** $(@($jobs.Keys | ForEach-Object { "$_$(if ($jobs[$_]) { ' (works again)' })" }) -join '; ')") }
+if ($changed.Count) { $md.Add("- **OpenClaw's settings changed** $(if ($changed.Count -eq 1) { 'once' } else { "$($changed.Count) times" })$(if ($changed.Count -gt 5) { ', the last 5' }): $(@($changed | Select-Object -Last 5) -join '; ')") }
+# The most memory a gateway used, from the watchdog's measurements.
+try {
+    $most = 0.0; $mostAt = $null; $before = 0.0; $inv = [Globalization.CultureInfo]::InvariantCulture
+    foreach ($line in [System.IO.File]::ReadAllLines("$env:USERPROFILE\.openclaw\logs\gateway-memory.csv")) {
+        $c = $line.Split(','); if ($c.Count -lt 5 -or $c[0] -notmatch '^\d{4}-') { continue }
+        $t = [datetime]::ParseExact($c[0], 'yyyy-MM-ddTHH:mm', $inv); $mb = [double]::Parse($c[3], $inv)
+        if ($t -ge $from) { if ($mb -gt $most) { $most = $mb; $mostAt = $t } } elseif ($t -ge $from.AddDays(-7) -and $mb -gt $before) { $before = $mb }
+    }
+    if ($mostAt) { $md.Add(("- **Memory:** the gateway used up to {0:N1} GB ({1}){2}" -f ($most / 1024), $mostAt.ToString('ddd MMM d h:mm tt'), $(if ($before) { '; the week before: {0:N1} GB' -f ($before / 1024) }))) }
+} catch {}
 # Heaviest hours of the day for main-thread stalls, from the watchdog's stall history.
 try {
     $byHour = @{}; $stallTotal = 0.0; $stallRuns = 0; $prevTotal = 0.0; $prevRuns = 0
@@ -4336,7 +4685,7 @@ $scheduleTimer.Add_Tick({
             Start-AutoUpgrade $false
         }
     }
-    if ($script:cfg.weeklyReport -and $now.Hour -ge [int]$script:cfg.reportHour) {
+    if ($script:cfg.weeklyReport -and -not $script:openClawMissing -and $now.Hour -ge [int]$script:cfg.reportHour) {
         $lastRep = $null; try { if ($script:cfg.lastWeeklyReport) { $lastRep = [datetime]$script:cfg.lastWeeklyReport } } catch {}
         $due = $(if ($lastRep -and $lastRep.Date -eq $now.Date) { $false }
                  elseif ("$($now.DayOfWeek)" -eq "$($script:cfg.reportDay)") { $true }
@@ -4354,8 +4703,8 @@ $scheduleTimer.Add_Tick({
 # task command line overrides it).
 $watchdogPrefsFile = Join-Path $env:USERPROFILE '.openclaw\upgrade-tool-watchdog.json'
 function Get-WatchdogPrefs {
-    $p = [ordered]@{ preemptRestart = $false; preemptAfterMin = 20; lowDiskGB = 10; fullSpeed = $false; checkChannels = $true; releases = '' }
-    try { $j = Get-Content $watchdogPrefsFile -Raw -ErrorAction Stop | ConvertFrom-Json; if ($null -ne $j.preemptRestart) { $p.preemptRestart = [bool]$j.preemptRestart }; if ($j.preemptAfterMin) { $p.preemptAfterMin = [int]$j.preemptAfterMin }; if ($null -ne $j.checkChannels) { $p.checkChannels = [bool]$j.checkChannels }; if ($null -ne $j.lowDiskGB) { $p.lowDiskGB = [int]$j.lowDiskGB }; if ($null -ne $j.fullSpeed) { $p.fullSpeed = [bool]$j.fullSpeed }; if ("$($j.releases)" -in 'latest', 'extended-stable') { $p.releases = "$($j.releases)" } } catch {}
+    $p = [ordered]@{ preemptRestart = $false; preemptAfterMin = 20; lowDiskGB = 10; fullSpeed = $false; checkChannels = $true; releases = ''; memoryWarnGB = $null }
+    try { $j = Get-Content $watchdogPrefsFile -Raw -ErrorAction Stop | ConvertFrom-Json; if ($null -ne $j.preemptRestart) { $p.preemptRestart = [bool]$j.preemptRestart }; if ($j.preemptAfterMin) { $p.preemptAfterMin = [int]$j.preemptAfterMin }; if ($null -ne $j.checkChannels) { $p.checkChannels = [bool]$j.checkChannels }; if ($null -ne $j.lowDiskGB) { $p.lowDiskGB = [int]$j.lowDiskGB }; if ($null -ne $j.fullSpeed) { $p.fullSpeed = [bool]$j.fullSpeed }; if ("$($j.releases)" -in 'latest', 'extended-stable') { $p.releases = "$($j.releases)" }; if ($null -ne $j.memoryWarnGB) { $p.memoryWarnGB = [double]$j.memoryWarnGB } } catch {}
     $p
 }
 function Save-WatchdogPrefs($p) { ($p | ConvertTo-Json) | Set-Content -Path $watchdogPrefsFile -Encoding ASCII }
@@ -4363,14 +4712,14 @@ function Save-WatchdogPrefs($p) { ($p | ConvertTo-Json) | Set-Content -Path $wat
 function Show-SettingsDialog {
     $dlg = New-Object System.Windows.Forms.Form
     $dlg.Text = "Upgrade Tool for OpenClaw - Settings"
-    $dlg.Size = New-Object System.Drawing.Size(600, 840)
+    $dlg.Size = New-Object System.Drawing.Size(600, 868)
     $dlg.StartPosition = "CenterParent"
     $dlg.FormBorderStyle = "FixedDialog"
     $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
     $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
     $dlg.BackColor = $colorBg
     if ($form.Icon) { $dlg.Icon = $form.Icon }
-    $gray = [System.Drawing.Color]::DimGray
+    $gray = $colorDim
     $small = New-Object System.Drawing.Font("Segoe UI", 8)
     $mk = {
         param($type, $parent, $x, $y, $w, $h, $text)
@@ -4383,7 +4732,7 @@ function Show-SettingsDialog {
     }
 
     # General
-    $g1 = & $mk GroupBox $dlg 12 8 560 100 "General"
+    $g1 = & $mk GroupBox $dlg 12 8 560 128 "General"
     $chkStartup = & $mk CheckBox $g1 12 22 530 22 "Start with Windows, hidden in the tray (no UAC prompt at logon)"
     $chkTray = & $mk CheckBox $g1 12 46 530 22 "Keep running in the tray when the window is closed"
     $chkNotify = & $mk CheckBox $g1 12 70 215 22 "Notify me about new versions"
@@ -4394,12 +4743,22 @@ function Show-SettingsDialog {
     $lineWas = Get-ReleaseLine; $cmbLine.SelectedIndex = $(if ($lineWas -eq 'latest') { 0 } else { 1 })
     $tipLine = New-Object System.Windows.Forms.ToolTip; $tipLine.AutoPopDelay = 30000
     $tipLine.SetToolTip($cmbLine, "Which releases of OpenClaw this tool and the watchdog go with.`nThe newest: everything new, several times a month.`nExtended-stable: OpenClaw's calmer line. It stays with an earlier month's release and only gets fixes for it.`nIf your OpenClaw is newer than that, nothing happens until extended-stable has passed it.")
+    # Shows right away, also in the window behind; Cancel puts the one before back.
+    $lblTheme = & $mk Label $g1 12 100 90 18 "Colors:"
+    $cmbTheme = & $mk ComboBox $g1 110 96 238 22 $null; $cmbMode = & $mk ComboBox $g1 360 96 188 22 $null
+    foreach ($c in $cmbTheme, $cmbMode) { $c.DropDownStyle = "DropDownList" }
+    foreach ($k in $themes.Keys) { [void]$cmbTheme.Items.Add($k) }; foreach ($k in 'Light', 'Dark', 'Same as Windows') { [void]$cmbMode.Items.Add($k) }
+    $cmbTheme.SelectedItem = $script:themeFamily; if ($cmbTheme.SelectedIndex -lt 0) { $cmbTheme.SelectedIndex = 0 }
+    $modes = 'Light', 'Dark', 'Windows'; $cmbMode.SelectedIndex = [math]::Max(0, [array]::IndexOf($modes, $script:themeMode)); $themeWas = @($script:themeFamily, $script:themeMode)
+    $showTheme = { try { Set-Theme "$($cmbTheme.SelectedItem)" $modes[$cmbMode.SelectedIndex] } catch { Log "THEME ERROR: $($_.Exception.Message)" } }.GetNewClosure()
+    $cmbTheme.Add_SelectedIndexChanged($showTheme); $cmbMode.Add_SelectedIndexChanged($showTheme)
+    if ([System.Windows.Forms.SystemInformation]::HighContrast) { $cmbTheme.Enabled = $false; $cmbMode.Enabled = $false; $lblTheme.Width = 0; $tipLine.SetToolTip($g1, 'Windows is set to high contrast, so this tool is too.') }
     $chkStartup.Checked = (Get-StartupTaskEnabled)
     $chkTray.Checked = $script:trayMode
     $chkNotify.Checked = $script:updateNotify
 
     # Overnight upgrades
-    $g2 = & $mk GroupBox $dlg 12 114 560 170 "Overnight upgrades"
+    $g2 = & $mk GroupBox $dlg 12 142 560 170 "Overnight upgrades"
     $chkAuto = & $mk CheckBox $g2 12 22 250 22 "Install new OpenClaw releases at"
     $cmbHour = & $mk ComboBox $g2 265 21 90 22 $null
     $cmbHour.DropDownStyle = "DropDownList"
@@ -4421,7 +4780,7 @@ function Show-SettingsDialog {
 
     # Phone alerts
     $alertCfg = Get-AlertConfig
-    $g3 = & $mk GroupBox $dlg 12 290 560 224 "Phone alerts (Discord webhook)"
+    $g3 = & $mk GroupBox $dlg 12 318 560 224 "Phone alerts (Discord webhook)"
     $lblHook = & $mk Label $g3 12 24 95 20 "Webhook URL:"
     $txtHook = & $mk TextBox $g3 110 21 340 22 $null
     $txtHook.UseSystemPasswordChar = $true
@@ -4430,7 +4789,7 @@ function Show-SettingsDialog {
     $lblHookState.ForeColor = $gray; $lblHookState.Font = $small
     $evDefs = @(@('down', 'Gateway down'), @('recovered', 'Back up'), @('autofix', 'Watchdog fixes'), @('struggling', 'Struggling'),
                 @('slowstart', 'Slow start-ups'), @('upgrades', 'Versions, security'), @('impact', 'Upgrade results'), @('report', 'Weekly report'),
-                @('issues', 'Watched issues'), @('backup', 'Backup trouble'), @('disk', 'Low disk space'), @('channels', 'Channels and jobs'))
+                @('issues', 'Watched issues'), @('backup', 'Backup trouble'), @('disk', 'Disk and memory'), @('channels', 'Channels and jobs'))
     $evChecks = @{}
     for ($i = 0; $i -lt $evDefs.Count; $i++) {
         $x = 12 + ($i % 4) * 137; $y = 72 + [math]::Floor($i / 4) * 24
@@ -4448,7 +4807,7 @@ function Show-SettingsDialog {
     $lblAlertNote.ForeColor = $gray; $lblAlertNote.Font = $small
 
     # Weekly report
-    $g4 = & $mk GroupBox $dlg 12 520 560 120 "Weekly report"
+    $g4 = & $mk GroupBox $dlg 12 548 560 120 "Weekly report"
     $chkReport = & $mk CheckBox $g4 12 22 160 22 "Weekly health report on"
     $cmbDay = & $mk ComboBox $g4 175 21 105 22 $null
     $cmbDay.DropDownStyle = "DropDownList"
@@ -4472,7 +4831,7 @@ function Show-SettingsDialog {
 
     # Gateway watchdog
     $wdPrefs = Get-WatchdogPrefs
-    $g5 = & $mk GroupBox $dlg 12 646 560 110 "Gateway watchdog"
+    $g5 = & $mk GroupBox $dlg 12 674 560 110 "Gateway watchdog"
     $chkPreempt = & $mk CheckBox $g5 12 22 352 22 "Restart the gateway early when it has been struggling for"
     $numPreempt = & $mk NumericUpDown $g5 366 22 50 22 $null
     $numPreempt.Minimum = 10; $numPreempt.Maximum = 120; $numPreempt.Increment = 5; $numPreempt.Value = [int]$wdPrefs.preemptAfterMin
@@ -4489,8 +4848,8 @@ function Show-SettingsDialog {
     $syncPre = { foreach ($c in @($numPreempt, $lblPreMin)) { $c.Enabled = $chkPreempt.Checked } }.GetNewClosure()
     $chkPreempt.Add_CheckedChanged($syncPre); & $syncPre
 
-    $btnSave = & $mk Button $dlg 372 764 95 28 "Save"
-    $btnCancel = & $mk Button $dlg 477 764 95 28 "Cancel"
+    $btnSave = & $mk Button $dlg 372 792 95 28 "Save"
+    $btnCancel = & $mk Button $dlg 477 792 95 28 "Cancel"
     Set-FlatButtonStyle $btnSave $true; Set-FlatButtonStyle $btnCancel
     $btnCancel.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.CancelButton = $btnCancel
@@ -4512,14 +4871,14 @@ function Show-SettingsDialog {
         try {
             $url = $txtHook.Text.Trim()
             if ($url -and $url -notmatch '^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+') {
-                $lblTest.ForeColor = [System.Drawing.Color]::DarkRed; $lblTest.Text = "That isn't a Discord webhook URL."; return
+                $lblTest.ForeColor = $colorBad; $lblTest.Text = "That isn't a Discord webhook URL."; return
             }
-            if (-not $url -and -not (Get-AlertConfig).Webhook) { $lblTest.ForeColor = [System.Drawing.Color]::DarkRed; $lblTest.Text = "Paste a webhook URL first."; return }
+            if (-not $url -and -not (Get-AlertConfig).Webhook) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "Paste a webhook URL first."; return }
             $lblTest.ForeColor = $colorText; $lblTest.Text = "Sending..."; $dlg.Cursor = 'WaitCursor'; $dlg.Refresh()
             $res = Send-AlertNow '' 'Test from the Unofficial Upgrade Tool for OpenClaw' 'Phone alerts are set up. Gateway down / back up / auto-fix messages will arrive here.' $url
             $dlg.Cursor = 'Default'
-            if ($res -eq 'sent') { $lblTest.ForeColor = [System.Drawing.Color]::Green; $lblTest.Text = "Sent -- check Discord." }
-            else { $lblTest.ForeColor = [System.Drawing.Color]::DarkRed; $lblTest.Text = $res }
+            if ($res -eq 'sent') { $lblTest.ForeColor = $colorGood; $lblTest.Text = "Sent -- check Discord." }
+            else { $lblTest.ForeColor = $colorBad; $lblTest.Text = $res }
         } catch { $dlg.Cursor = 'Default'; $lblTest.Text = "failed: $($_.Exception.Message)" }
     }.GetNewClosure())
     $btnRemove.Add_Click({
@@ -4528,7 +4887,7 @@ function Show-SettingsDialog {
         $lblHookState.Text = "Will be removed when you click Save."
     }.GetNewClosure())
     $btnAutoNow.Add_Click({
-        $a = [System.Windows.Forms.MessageBox]::Show("Run the overnight upgrade check now?`n`nIf a release is waiting and passes the same checks, OpenClaw is upgraded right away (backup, stop, install, doctor --fix, restart, then the health check).", "Run check now", "YesNo", "Question")
+        $a = $msgBox.Show("Run the overnight upgrade check now?`n`nIf a release is waiting and passes the same checks, OpenClaw is upgraded right away (backup, stop, install, doctor --fix, restart, then the health check).", "Run check now", "YesNo", "Question")
         if ($a -eq [System.Windows.Forms.DialogResult]::Yes) { $dlg.Tag = 'run-auto'; $btnSave.PerformClick() }
     }.GetNewClosure())
     $btnRepNow.Add_Click({ $dlg.Tag = 'report-now'; $btnSave.PerformClick() }.GetNewClosure())
@@ -4536,18 +4895,20 @@ function Show-SettingsDialog {
     $btnSave.Add_Click({
         $url = $txtHook.Text.Trim()
         if ($url -and $url -notmatch '^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+') {
-            [System.Windows.Forms.MessageBox]::Show("That doesn't look like a Discord webhook URL (https://discord.com/api/webhooks/...).", "Settings", "OK", "Warning") | Out-Null
+            $msgBox.Show("That doesn't look like a Discord webhook URL (https://discord.com/api/webhooks/...).", "Settings", "OK", "Warning") | Out-Null
             return
         }
         if ($txtFolder.Text.Trim() -and -not (Test-Path $txtFolder.Text.Trim() -PathType Container)) {
-            [System.Windows.Forms.MessageBox]::Show("The report copy folder doesn't exist.", "Settings", "OK", "Warning") | Out-Null
+            $msgBox.Show("The report copy folder doesn't exist.", "Settings", "OK", "Warning") | Out-Null
             return
         }
         $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
     }.GetNewClosure())
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     $result = $dlg.ShowDialog($form)
+    if ($result -ne [System.Windows.Forms.DialogResult]::OK) { Set-Theme $themeWas[0] $themeWas[1] }
     if ($result -eq [System.Windows.Forms.DialogResult]::OK) {
         try {
             $script:trayMode = $chkTray.Checked -or $chkStartup.Checked
@@ -4561,6 +4922,7 @@ function Show-SettingsDialog {
             $script:cfg.reportDay = "$($cmbDay.SelectedItem)"
             $script:cfg.reportHour = $cmbRepHour.SelectedIndex
             $script:cfg.reportFolder = $txtFolder.Text.Trim()
+            $script:cfg.theme = $script:themeFamily; $script:cfg.themeMode = $script:themeMode
             Save-Prefs
             $events = [ordered]@{}
             foreach ($d in $evDefs) { $events[$d[0]] = $evChecks[$d[0]].Checked }
@@ -4569,13 +4931,13 @@ function Show-SettingsDialog {
             if ($chkStartup.Checked -ne (Get-StartupTaskEnabled)) { Set-StartupTask $chkStartup.Checked }
             # The same as in OpenClaw's own settings: then it goes on following those.
             $line = $(if ($cmbLine.SelectedIndex -eq 1) { 'extended-stable' } else { 'latest' })
-            Save-WatchdogPrefs ([ordered]@{ preemptRestart = $chkPreempt.Checked; preemptAfterMin = [int]$numPreempt.Value; lowDiskGB = [int]$numDisk.Value; fullSpeed = (Get-WatchdogPrefs).fullSpeed; checkChannels = $chkChannels.Checked; releases = $(if ($line -eq (Get-ReleaseLine -OpenClaws)) { '' } else { $line }) })
+            Save-WatchdogPrefs ([ordered]@{ preemptRestart = $chkPreempt.Checked; preemptAfterMin = [int]$numPreempt.Value; lowDiskGB = [int]$numDisk.Value; fullSpeed = (Get-WatchdogPrefs).fullSpeed; memoryWarnGB = (Get-WatchdogPrefs).memoryWarnGB; checkChannels = $chkChannels.Checked; releases = $(if ($line -eq (Get-ReleaseLine -OpenClaws)) { '' } else { $line }) })
             if ($script:trayMode) { $notifyIcon.Visible = $true }
             Log "Settings saved (overnight=$($script:cfg.autoUpgrade) at $($script:cfg.autoUpgradeHour), report=$($script:cfg.weeklyReport) $($script:cfg.reportDay) $($script:cfg.reportHour), webhook=$([bool]$hook), early restart=$($chkPreempt.Checked) after $([int]$numPreempt.Value) min, low disk under $([int]$numDisk.Value) GB, releases=$line)"
             if ($line -ne $lineWas) { Start-VersionCheck }
         } catch {
             Log "SETTINGS SAVE ERROR: $($_.Exception.Message)"
-            [System.Windows.Forms.MessageBox]::Show("Couldn't save every setting:`n`n$($_.Exception.Message)", "Settings", "OK", "Warning") | Out-Null
+            $msgBox.Show("Couldn't save every setting:`n`n$($_.Exception.Message)", "Settings", "OK", "Warning") | Out-Null
         }
         if ($dlg.Tag -eq 'run-auto') { Start-AutoUpgrade $true }
         elseif ($dlg.Tag -eq 'report-now') { Start-WeeklyReport $true }
@@ -4622,7 +4984,7 @@ $form.Add_Shown({
             # disabled, forgotten, and nothing was left trying to recover the gateway. The
             # orange gateway-label warning is persistent, but a popup right on launch is the one
             # thing hard enough to miss that it's worth interrupting for.
-            [System.Windows.Forms.MessageBox]::Show(
+            $msgBox.Show(
                 "The OpenClaw Gateway Watchdog is currently disabled.`n`nIf the gateway goes down, nothing will automatically bring it back up.`n`nClick 'Watchdog: OFF' to turn it back on, unless you're leaving it off on purpose.",
                 "Watchdog is off", "OK", "Warning") | Out-Null
         }
@@ -4650,7 +5012,7 @@ $form.Add_Shown({
         Log "SHOWN HANDLER ERROR: $($_.Exception.GetType().FullName): $($_.Exception.Message)"
         Log "$($_.ScriptStackTrace)"
         $lblStatus.Text = "Startup check failed -- see upgrade-gui.log. Buttons enabled anyway."
-        $lblStatus.ForeColor = [System.Drawing.Color]::Red
+        $lblStatus.ForeColor = $colorBad
         $btnUpgrade.Enabled = $true
         $btnUpdatePlugins.Enabled = $true
         $btnRunDoctor.Enabled = $true
@@ -5684,7 +6046,7 @@ function Confirm-OtherOpenClawProcesses([string]$Action) {
            "Yes  =  close them now and keep them closed during the run`n" +
            "No   =  leave them running and continue anyway`n" +
            "Cancel  =  don't start"
-    $answer = [System.Windows.Forms.MessageBox]::Show($msg, "Close other OpenClaw programs?", "YesNoCancel", "Warning")
+    $answer = $msgBox.Show($msg, "Close other OpenClaw programs?", "YesNoCancel", "Warning")
     if ($answer -eq [System.Windows.Forms.DialogResult]::Yes) { return $true }
     if ($answer -eq [System.Windows.Forms.DialogResult]::No) { return $false }
     return $null
@@ -5771,7 +6133,7 @@ $chan = Start-ChannelStatus; $cron = Start-ChannelStatus -Ask 'cron list --all'
 $notesCache = @{}
 
 $installed = $null
-try { $installed = "$((Get-Content "$env:APPDATA\npm\node_modules\openclaw\package.json" -Raw | ConvertFrom-Json).version)" } catch {}
+try { $installed = "$((Get-Content "$env:APPDATA\npm\node_modules\openclaw\package.json" -Raw -ErrorAction Stop | ConvertFrom-Json).version)" } catch {}
 $resolved = $Target
 if ($Target -in 'latest', 'extended-stable') { try { $resolved = "$((Get-Json "https://registry.npmjs.org/openclaw/$Target").version)" } catch { $resolved = $null } }
 "__TARGET__:$resolved|$installed"
@@ -6022,7 +6384,7 @@ function Show-PreflightDialog([string]$Target, [string]$Action) {
     $txt.Multiline = $true
     $txt.ScrollBars = "Vertical"
     $txt.ReadOnly = $true
-    $txt.BackColor = [System.Drawing.Color]::White
+    $txt.BackColor = $colorCard
     $txt.Font = New-Object System.Drawing.Font("Consolas", 9)
     $dlg.Controls.Add($txt)
     $dlg.Add_Shown({ $txt.Select(0, 0) }.GetNewClosure())   # not all of it in blue
@@ -6136,10 +6498,10 @@ function Show-PreflightDialog([string]$Target, [string]$Action) {
             $tick.Stop()
             & $ready
             if ($st.Warn -gt 0) {
-                $lblHead.ForeColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0)
+                $lblHead.ForeColor = $colorWarn
                 $lblHead.Text += "  ($($st.Warn) warning$(if ($st.Warn -ne 1) { 's' }) -- see '!' lines)"
             } elseif ($st.Warn -eq 0) {
-                $lblHead.ForeColor = [System.Drawing.Color]::Green
+                $lblHead.ForeColor = $colorGood
                 $lblHead.Text += "  (all checks passed)"
             }
         } elseif (((Get-Date) - $st.Started).TotalSeconds -gt 30) {
@@ -6150,6 +6512,7 @@ function Show-PreflightDialog([string]$Target, [string]$Action) {
     $tick.Start()
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     $result = $dlg.ShowDialog($form)
     $tick.Stop(); $tick.Dispose()
     try {
@@ -6312,7 +6675,7 @@ function Show-DoctorNotes($Owner = $form) {
 
     $txt = New-Object System.Windows.Forms.TextBox
     $txt.Location = New-Object System.Drawing.Point(15, 248); $txt.Size = New-Object System.Drawing.Size(755, 220); $txt.Anchor = "Top, Bottom, Left, Right"
-    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = [System.Drawing.Color]::White
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = $colorCard
     $dlg.Controls.Add($txt)
 
     $chkAll = New-Object System.Windows.Forms.CheckBox
@@ -6336,7 +6699,7 @@ function Show-DoctorNotes($Owner = $form) {
         foreach ($x in $st.Notes) {
             if (-not $x.Ask -and -not $chkAll.Checked) { continue }
             $it = New-Object System.Windows.Forms.ListViewItem($(if ($x.New) { 'New' } elseif ($x.Hidden) { 'Hidden' } else { '' })); [void]$it.SubItems.Add($x.Title); [void]$it.SubItems.Add($x.Short)
-            $it.ForeColor = $(if (-not $x.Ask) { [System.Drawing.Color]::Gray } elseif ($x.New) { [System.Drawing.Color]::FromArgb(255, 200, 100, 0) } else { $colorText })
+            $it.ForeColor = $(if (-not $x.Ask) { $colorDim } elseif ($x.New) { $colorWarn } else { $colorText })
             $it.ToolTipText = $x.Short; $it.Tag = $x; [void]$lv.Items.Add($it)
         }
         if ($lv.Items.Count) { $lv.Items[0].Selected = $true } else { $btnHide.Enabled = $false }
@@ -6357,6 +6720,7 @@ function Show-DoctorNotes($Owner = $form) {
     }.GetNewClosure())
     $dlg.Add_Shown({ & $fill }.GetNewClosure())
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($Owner)
     $dlg.Dispose()
 }
@@ -6489,6 +6853,15 @@ if ($up) {
         }
     }
 }
+
+# --- Memory, as the watchdog last measured it ---------------------------------------------------
+try {
+    $ms = Get-Content -LiteralPath (Join-Path $oc 'watchdog-state.json') -Raw -ErrorAction Stop | ConvertFrom-Json
+    if ($ms.memoryAt -and ((Get-Date) - [datetime]$ms.memoryAt).TotalMinutes -lt 20) {
+        $mb = [double]$ms.memoryMB; $mt = $(if ($mb -lt 1000) { "{0:N0} MB" -f $mb } else { "{0:N1} GB" -f ($mb / 1024) }); $ml = [double]$ms.memoryLimitGB; $mo = $ml -gt 0 -and $mb -ge 1024 * $ml
+        New-DiagResult 'memory' $(if ($mo) { 'WARN' } else { 'OK' }) 'Gateway memory' "The gateway uses $mt" "$(if ($mo) { "That's more than the $ml GB you'd be warned at. Restarting the gateway gives it back; if it always gets there again, a plugin or OpenClaw itself keeps more and more of it. " })Gateway Memory shows the last 7 days." 'ui-memory' 'Open Gateway Memory'
+    }
+} catch {}
 
 # --- Watchdog ---------------------------------------------------------------------------------
 $wt = Get-ScheduledTask -TaskName 'OpenClaw Gateway Watchdog' -ErrorAction SilentlyContinue
@@ -6655,11 +7028,12 @@ if ($shim) {
     }
     $cv = Invoke-OpenClawCommand 'config validate' 60
     if ($cv.Success) {
-        New-DiagResult 'config' 'OK' 'Config' 'openclaw.json is valid' 'openclaw config validate found no problems.'
+        $cs = $null; try { $cs = Get-Content -LiteralPath (Join-Path $oc 'watchdog-state.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch {}; $ca = $null; try { $ca = [datetime]$cs.configChangedAt } catch {}
+        New-DiagResult 'config' 'OK' 'Config' "openclaw.json is valid$(if ($ca) { ", last changed $($ca.ToString('MMM d'))" })" "openclaw config validate found no problems.$(if ($ca) { " Last changed on $($ca.ToString('MMM d, h:mm tt'))$(if ($cs.configChange) { ": $($cs.configChange)" }). Config History has every version." })" 'ui-config' 'Open Config History'
     } elseif ($cv.Output -match 'GatewayLockNamespaceError|cannot verify Gateway ownership|^TIMED OUT') {
         New-DiagResult 'config' 'WARN' 'Config' "OpenClaw couldn't check openclaw.json this time." "That doesn't mean that something is wrong with it. $(if ($cv.Output -match '^TIMED OUT') { "The check took too long, as it can on a busy PC." } else { "OpenClaw first wants to know which gateway the file belongs to, and couldn't find out (its issue #232206)." }) Try again later:  openclaw config validate"
     } else {
-        New-DiagResult 'config' 'FAIL' 'Config' 'openclaw config validate found problems.' ((($cv.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 15) -join "`r`n") + "`r`n`r`nRun Doctor on the main window can repair many of these.")
+        New-DiagResult 'config' 'FAIL' 'Config' 'openclaw config validate found problems.' ((($cv.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -First 15) -join "`r`n") + "`r`n`r`nConfig History can put back the version from before the mistake. Run Doctor on the main window can repair many of these, too.") 'ui-config' 'Open Config History'
     }
     $cl = Invoke-OpenClawCommand 'config get logging.consoleLevel' 40
     $level = "$(($cl.Output -split "`r?`n" | Where-Object { $_.Trim() } | Select-Object -Last 1))".Trim().Trim('"')
@@ -6921,7 +7295,7 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
     $txt.Size = New-Object System.Drawing.Size(815, 170)
     $txt.Anchor = "Left, Right, Bottom"
     $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"
-    $txt.BackColor = [System.Drawing.Color]::White
+    $txt.BackColor = $colorCard
     $dlg.Controls.Add($txt)
 
     $btnFix = New-Object System.Windows.Forms.Button
@@ -6968,8 +7342,8 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
     $timer = New-Object System.Windows.Forms.Timer
     $timer.Interval = 250
 
-    $colorFor = @{ OK = [System.Drawing.Color]::DarkGreen; WARN = [System.Drawing.Color]::FromArgb(255, 200, 100, 0)
-                   FAIL = [System.Drawing.Color]::DarkRed; INFO = [System.Drawing.Color]::FromArgb(255, 60, 90, 140); HID = [System.Drawing.Color]::Gray }
+    $colorFor = @{ OK = $colorGood; WARN = $colorWarn
+                   FAIL = $colorBad; INFO = $colorInfo; HID = $colorDim }
     $labelFor = @{ OK = 'OK'; WARN = 'Warning'; FAIL = 'Problem'; INFO = 'Tip'; HID = 'Hidden' }
 
     $updateTop = {
@@ -7062,6 +7436,8 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
             'ui-settings' { Show-SettingsDialog; & $start; return }
             'ui-digests' { Show-DigestViewer; return }
             'ui-freezes' { Show-FreezeCauses; return }
+            'ui-config' { if (Show-ConfigHistory $dlg) { $dlg.Close() } else { & $start }; return }
+            'ui-memory' { if (Show-GatewayMemory $dlg) { $dlg.Close() }; return }
             'gateway-speed' { if (Request-GatewaySpeed 'Full' $dlg) { & $start }; return }
             'ui-node' { Show-NodeUpdate; return }
             'ui-security' { $t = @(Show-DiagnoseDialog 'security' $dlg)[-1]; if ($t) { $st.Then = "$t"; $dlg.Close() }; return }
@@ -7073,18 +7449,18 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
             'ui-backups' { Show-Backups; if (-not $script:bgRun) { & $start }; return }
             'ui-install-watchdog' {
                 if (-not (Get-WatchdogSourceDir)) {
-                    [void][System.Windows.Forms.MessageBox]::Show("The watchdog's files aren't next to this tool, so it can't be installed from here. Run this tool's installer again with 'Install the OpenClaw Gateway Watchdog' ticked.", "Diagnose & Fix", "OK", "Information")
+                    [void]$msgBox.Show("The watchdog's files aren't next to this tool, so it can't be installed from here. Run this tool's installer again with 'Install the OpenClaw Gateway Watchdog' ticked.", "Diagnose & Fix", "OK", "Information")
                     return
                 }
-                $a = [System.Windows.Forms.MessageBox]::Show("Install the gateway watchdog?`n`nIt's copied into $env:USERPROFILE\.openclaw and runs every 5 minutes (and at logon) as a scheduled task under your account.", "Diagnose & Fix", "OKCancel", "Question")
+                $a = $msgBox.Show("Install the gateway watchdog?`n`nIt's copied into $env:USERPROFILE\.openclaw and runs every 5 minutes (and at logon) as a scheduled task under your account.", "Diagnose & Fix", "OKCancel", "Question")
                 if ($a -ne 'OK') { return }
                 try { Install-GatewayWatchdog; Update-WatchdogButton }
-                catch { [void][System.Windows.Forms.MessageBox]::Show("Couldn't install it: $($_.Exception.Message)", "Diagnose & Fix", "OK", "Warning") }
+                catch { [void]$msgBox.Show("Couldn't install it: $($_.Exception.Message)", "Diagnose & Fix", "OK", "Warning") }
                 & $start; return
             }
             'open-folder' { if (Test-Path $r.FixArg) { Start-Process explorer.exe "`"$($r.FixArg)`"" }; return }
         }
-        $ok = [System.Windows.Forms.MessageBox]::Show("$($r.FixText)?`n`n$($r.Title): $($r.Finding)$(if ($r.Fix -eq 'folder-access') { "`n`nYour own access, Windows' and the administrators' stay as they are. This can take a minute." })", $name, "OKCancel", "Question")
+        $ok = $msgBox.Show("$($r.FixText)?`n`n$($r.Title): $($r.Finding)$(if ($r.Fix -eq 'folder-access') { "`n`nYour own access, Windows' and the administrators' stay as they are. This can take a minute." })", $name, "OKCancel", "Question")
         if ($ok -ne 'OK') { return }
         Log "Diagnose fix: $($r.Fix) $($r.FixArg)"
         $st.Fixing = $true; $btnFix.Enabled = $false; $btnAgain.Enabled = $false
@@ -7105,7 +7481,7 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
             $fixRun.PS.Dispose()
             foreach ($l in $out) { Log "  fix: $l" }
             $st.Fixing = $false
-            [System.Windows.Forms.MessageBox]::Show(($out -join "`n"), $name, "OK", $(if ($out -match '^(ERROR|FAILED)') { "Warning" } else { "Information" })) | Out-Null
+            $msgBox.Show(($out -join "`n"), $name, "OK", $(if ($out -match '^(ERROR|FAILED)') { "Warning" } else { "Information" })) | Out-Null
             try { Update-WatchdogButton; Invoke-StatusRefresh } catch {}
             & $start
           } catch { Log "DIAG FIX TIMER ERROR: $($_.Exception.Message)"; $ft.Stop(); $st.Fixing = $false; $btnAgain.Enabled = $true }
@@ -7118,6 +7494,7 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
     # Not waited for: a check that waits for OpenClaw can't be stopped at once, and the window would stand still.
     $dlg.Add_FormClosed({ $timer.Stop(); if ($st.Run) { try { [void]$st.Run.PS.BeginStop($null, $null) } catch {} } }.GetNewClosure())
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($Owner)
     $dlg.Dispose()
     if ($Owner -ne $form) { return $st.Then }
@@ -7285,6 +7662,7 @@ function Show-UpstreamReport {
     $btnIssues.Add_Click({ Start-Process 'https://github.com/openclaw/openclaw/issues?q=is%3Aissue+is%3Aopen+windows' })
     $btnWatchR.Add_Click({ try { Show-WatchedIssues } catch { Log "ISSUES ERROR: $($_.Exception.Message)" } })
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
 }
@@ -7546,11 +7924,11 @@ function Start-NodeCheck {
 }
 function Update-NodeLink {
     $i = $script:nodeInfo
-    if (-not $i -or -not $i.Version) { $linkNode.Text = "Node: not found"; $linkNode.LinkColor = [System.Drawing.Color]::DarkRed; return }
+    if (-not $i -or -not $i.Version) { $linkNode.Text = "Node: not found"; $linkNode.LinkColor = $colorBad; return }
     $c = @($i.Candidates)
-    if ($i.Error -and $i.Error -like 'Node * is outside*') { $linkNode.Text = "Node $($i.Version): too old"; $linkNode.LinkColor = [System.Drawing.Color]::DarkRed }
-    elseif ($c.Count) { $linkNode.Text = "Node $($c[0].Version) available"; $linkNode.LinkColor = [System.Drawing.Color]::FromArgb(255, 200, 100, 0) }
-    else { $linkNode.Text = "Node v$($i.Version)"; $linkNode.LinkColor = [System.Drawing.Color]::DimGray }
+    if ($i.Error -and $i.Error -like 'Node * is outside*') { $linkNode.Text = "Node $($i.Version): too old"; $linkNode.LinkColor = $colorBad }
+    elseif ($c.Count) { $linkNode.Text = "Node $($c[0].Version) available"; $linkNode.LinkColor = $colorWarn }
+    else { $linkNode.Text = "Node v$($i.Version)"; $linkNode.LinkColor = $colorDim }
     $toolTip.SetToolTip($linkNode, "Node.js $($i.Version) at $($i.NodeDir)$(if ($c.Count) { " -- $($c[0].Version) is out" }). Click to update Node.")
 }
 
@@ -7585,7 +7963,7 @@ function Show-NodeUpdate {
     $lblHow = New-Object System.Windows.Forms.Label
     $lblHow.Location = New-Object System.Drawing.Point(15, 170)
     $lblHow.Size = New-Object System.Drawing.Size(555, 170)
-    $lblHow.ForeColor = [System.Drawing.Color]::DimGray
+    $lblHow.ForeColor = $colorDim
     $dlg.Controls.Add($lblHow)
 
     $btnGo = New-Object System.Windows.Forms.Button
@@ -7654,7 +8032,7 @@ function Show-NodeUpdate {
         if (-not $sel) { return }
         $c = $sel.Tag; $i = $st.Info
         $major = if ($c.Kind -eq 'major') { "`n`nThis is a new major version of Node. OpenClaw's requirements allow it, but if a plugin's native module doesn't load, the gateway won't come back and the old Node is put back automatically." } else { '' }
-        $ok = [System.Windows.Forms.MessageBox]::Show($dlg, "Update Node $($i.Version) to $($c.Version)?`n`nThe gateway is stopped for this and OpenClaw is offline until it has started again.$major", "Update Node.js", "OKCancel", "Question")
+        $ok = $msgBox.Show($dlg, "Update Node $($i.Version) to $($c.Version)?`n`nThe gateway is stopped for this and OpenClaw is offline until it has started again.$major", "Update Node.js", "OKCancel", "Question")
         if ($ok -ne 'OK') { return }
         $dlg.Tag = $c.Version
         $dlg.Close()
@@ -7670,6 +8048,7 @@ function Show-NodeUpdate {
     $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose() }.GetNewClosure())
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $ver = "$($dlg.Tag)"; $info = $st.Info
     $dlg.Dispose()
@@ -7885,7 +8264,7 @@ function Show-InstallOpenClaw {
     $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
     $dlg.BackColor = $colorBg
     if ($form.Icon) { $dlg.Icon = $form.Icon }
-    $gray = [System.Drawing.Color]::DimGray
+    $gray = $colorDim
     $mk = {
         param($type, $x, $y, $w, $h, $text)
         $c = New-Object "System.Windows.Forms.$type"
@@ -7924,10 +8303,10 @@ function Show-InstallOpenClaw {
         for ($i = 0; $i -lt 5; $i++) {
             $s = $p.Steps[$i]; $rows[$i].Title.Text = $s.Title; $rows[$i].Text.Text = $s.Text
             $rows[$i].Mark.Text = $(switch ($s.State) { 'done' { [string][char]0x2713 } 'next' { [string][char]0x25BA } default { [string][char]0x25CB } })
-            $rows[$i].Mark.ForeColor = $(switch ($s.State) { 'done' { [System.Drawing.Color]::DarkGreen } 'next' { [System.Drawing.Color]::DarkOrange } default { $gray } })
+            $rows[$i].Mark.ForeColor = $(switch ($s.State) { 'done' { $colorGood } 'next' { $colorWarn } default { $gray } })
             $rows[$i].Title.ForeColor = $(if ($s.State -in 'done', 'next') { $colorText } else { $gray })
         }
-        $lblTop.ForeColor = $(if ($p.Stop) { [System.Drawing.Color]::DarkRed } else { $gray })
+        $lblTop.ForeColor = $(if ($p.Stop) { $colorBad } else { $gray })
         $lblTop.Text = $(if ($p.Stop) { $p.Stop } elseif (-not $p.Do) { "Everything is in place." } elseif ($p.Do -eq 'install') { "What this PC still needs, one step after the other. Nothing is changed before you click." } else { "The program is installed. This window follows along: a step gets its tick as soon as it's done." })
         $lblNote.Text = $(if ($p.Do -eq 'install') { "It all goes in your own profile, and the folders are added to your PATH. npm runs with this tool's administrator rights, as it does for an upgrade. To take OpenClaw off again: npm uninstall -g openclaw" }
                           elseif ($p.Do -in 'onboard', 'gateway') { "It opens in a black window with administrator rights: OpenClaw needs those for a gateway that starts with Windows. Read what it says about security before you agree to anything. Come back here when it's done." } else { '' })
@@ -7948,7 +8327,7 @@ function Show-InstallOpenClaw {
             try { $run.PS.EndInvoke($run.Async) | Out-Null } catch { Log "INSTALL CHECK ERROR: $($_.Exception.Message)" }
             $st.Check = @($run.Output | Where-Object { $_ -isnot [string] }) | Select-Object -Last 1
             $run.PS.Dispose(); $btnCheck.Enabled = $true
-            if (-not $st.Check) { $lblTop.ForeColor = [System.Drawing.Color]::DarkRed; $lblTop.Text = "The check didn't work (see upgrade-gui.log). Click Check Again."; return }
+            if (-not $st.Check) { $lblTop.ForeColor = $colorBad; $lblTop.Text = "The check didn't work (see upgrade-gui.log). Click Check Again."; return }
             Log "Install check: OpenClaw $($st.Check.Found.State) $($st.Check.Found.Version), newest $($st.Check.Latest), Node.js $($st.Check.Node.Version) $($st.Check.Node.Kind) fits=$($st.Check.Node.Fits), $($st.Check.FreeGB) GB free $($st.Check.Error)"
             & $show
         } elseif ($st.Check -and ++$st.Tick % 5 -eq 0) { & $show }
@@ -7966,11 +8345,12 @@ function Show-InstallOpenClaw {
             'gateway' { Start-OpenClawConsole 'OpenClaw gateway' 'openclaw gateway install && openclaw gateway start' }
             'start'   { $st.Quiet = (Get-Date).AddMinutes(5); Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop; Log "Install window: gateway task started" }
         }
-      } catch { Log "INSTALL CLICK ERROR: $($_.Exception.Message)"; $lblTop.ForeColor = [System.Drawing.Color]::DarkRed; $lblTop.Text = "That didn't work: $($_.Exception.Message)" }
+      } catch { Log "INSTALL CLICK ERROR: $($_.Exception.Message)"; $lblTop.ForeColor = $colorBad; $lblTop.Text = "That didn't work: $($_.Exception.Message)" }
     }.GetNewClosure())
     $dlg.Add_Shown({ try { & $check; $dlgTimer.Start() } catch { Log "INSTALL WINDOW START ERROR: $($_.Exception.Message)" } }.GetNewClosure())
     $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose() }.GetNewClosure())
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
     if ($st.Then -eq 'install') { Start-InstallJob $st.Check $st.Plan; return }
@@ -8103,7 +8483,7 @@ function Read-IssueNumber($Owner) {
     $l2.Text = "Why you're watching it (optional):"
     $t2 = New-Object System.Windows.Forms.TextBox; $t2.Location = New-Object System.Drawing.Point(15, 90); $t2.Size = New-Object System.Drawing.Size(425, 23)
     $err = New-Object System.Windows.Forms.Label; $err.Location = New-Object System.Drawing.Point(15, 124); $err.Size = New-Object System.Drawing.Size(225, 36)
-    $err.ForeColor = [System.Drawing.Color]::DarkRed; $err.Font = New-Object System.Drawing.Font("Segoe UI", 8)
+    $err.ForeColor = $colorBad; $err.Font = New-Object System.Drawing.Font("Segoe UI", 8)
     $ok = New-Object System.Windows.Forms.Button; $ok.Location = New-Object System.Drawing.Point(250, 128); $ok.Size = New-Object System.Drawing.Size(90, 28); $ok.Text = "Watch"
     $cancel = New-Object System.Windows.Forms.Button; $cancel.Location = New-Object System.Drawing.Point(350, 128); $cancel.Size = New-Object System.Drawing.Size(90, 28); $cancel.Text = "Cancel"
     $cancel.DialogResult = "Cancel"
@@ -8121,6 +8501,7 @@ function Read-IssueNumber($Owner) {
         $d.DialogResult = "OK"
     }.GetNewClosure())
     $res = $null
+    Set-WindowLook $d
     if ($d.ShowDialog($Owner) -eq [System.Windows.Forms.DialogResult]::OK) { $res = $d.Tag }
     $d.Dispose()
     $res
@@ -8155,7 +8536,7 @@ function Show-WatchedIssues {
     $txt.Location = New-Object System.Drawing.Point(15, 248)
     $txt.Size = New-Object System.Drawing.Size(835, 140)
     $txt.Anchor = "Top, Bottom, Left, Right"
-    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = [System.Drawing.Color]::White
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = $colorCard
     $dlg.Controls.Add($txt)
 
     $mkBtn = {
@@ -8203,9 +8584,9 @@ function Show-WatchedIssues {
             [void]$it.SubItems.Add($com)
             $it.Tag = $i
             if ($news.Count -or $st.Events.ContainsKey([int]$i.number)) { $it.Font = New-Object System.Drawing.Font($list.Font, [System.Drawing.FontStyle]::Bold) }
-            if ("$($i.error)") { $it.ForeColor = [System.Drawing.Color]::DarkRed }
-            elseif ("$($i.fixedIn)") { $it.ForeColor = [System.Drawing.Color]::DarkGreen }
-            elseif ($i.state -eq 'closed') { $it.ForeColor = [System.Drawing.Color]::DimGray }
+            if ("$($i.error)") { $it.ForeColor = $colorBad }
+            elseif ("$($i.fixedIn)") { $it.ForeColor = $colorGood }
+            elseif ($i.state -eq 'closed') { $it.ForeColor = $colorDim }
             [void]$list.Items.Add($it)
             if ($sel -and [int]$i.number -eq $sel) { $it.Selected = $true }
         }
@@ -8215,7 +8596,7 @@ function Show-WatchedIssues {
         if (-not $st.Run) {
             $lc = ''
             if ($w -and $w.PSObject.Properties['lastCheck'] -and $w.lastCheck) { try { $lc = ([datetime]$w.lastCheck).ToString('MMM d, h:mm tt') } catch {} }
-            $lblState.ForeColor = [System.Drawing.Color]::DimGray
+            $lblState.ForeColor = $colorDim
             if (-not $st.Checked) { $lblState.Text = $(if ($lc) { "Last checked $lc." } else { "Not checked yet -- click Check now." }) }
         }
     }.GetNewClosure()
@@ -8272,7 +8653,7 @@ function Show-WatchedIssues {
     $startCheck = {
         if ($st.Run) { return }
         $wd = Get-IssueCheckScript
-        if (-not $wd) { $lblState.ForeColor = [System.Drawing.Color]::DarkRed; $lblState.Text = "Can't check: the watchdog script isn't installed."; return }
+        if (-not $wd) { $lblState.ForeColor = $colorBad; $lblState.Text = "Can't check: the watchdog script isn't installed."; return }
         $st.Run = Start-BackgroundScript -ScriptText $issueCheckSrc -ArgumentList @($wd)
         $st.Started = Get-Date
         $lblState.ForeColor = $colorText; $lblState.Text = "Checking GitHub..."
@@ -8294,12 +8675,12 @@ function Show-WatchedIssues {
                 $j = $line | ConvertFrom-Json
                 $evs = @($j.events | Where-Object { $_ })
                 foreach ($ev in $evs) { $st.Events[[int]$ev.Number] = "$($ev.Text)"; Log "Watched issues: #$($ev.Number) $($ev.Text)" }
-                $lblState.ForeColor = $(if ($evs.Count) { [System.Drawing.Color]::DarkGreen } else { [System.Drawing.Color]::DimGray })
+                $lblState.ForeColor = $(if ($evs.Count) { $colorGood } else { $colorDim })
                 $lblState.Text = $(if ($evs.Count) { "Checked just now: $($evs.Count) change$(if ($evs.Count -ne 1) { 's' }), shown in bold." } else { "Checked just now: nothing new." })
             } else {
                 $msg = $(if ($line -match '^ERROR: (.+)') { $Matches[1] } elseif ("$($res.Err)".Trim()) { "Check failed: $(@("$($res.Err)".Trim() -split "`r?`n")[0])" } else { "Check failed (no answer)." })
                 Log "Watched issues: check failed: $msg"
-                $lblState.ForeColor = [System.Drawing.Color]::DarkRed; $lblState.Text = $msg
+                $lblState.ForeColor = $colorBad; $lblState.Text = $msg
             }
             & $fill; & $show
         } catch { $dlgTimer.Stop(); Log "ISSUE CHECK ERROR: $($_.Exception.Message)" }
@@ -8311,11 +8692,11 @@ function Show-WatchedIssues {
             $n = Read-IssueNumber $dlg
             if (-not $n) { return }
             if (@(@($st.Data.issues) | Where-Object { $_ -and [int]$_.number -eq $n.Number }).Count) {
-                [void][System.Windows.Forms.MessageBox]::Show($dlg, "You're already watching #$($n.Number).", "Watched issues", "OK", "Information"); return
+                [void]$msgBox.Show($dlg, "You're already watching #$($n.Number).", "Watched issues", "OK", "Information"); return
             }
             $num = $n.Number; $note = $n.Note
             if (-not (Update-WatchedIssueFile ({ param($l) @($l) + @([pscustomobject]@{ number = $num; note = $note }) }.GetNewClosure()))) {
-                [void][System.Windows.Forms.MessageBox]::Show($dlg, "Couldn't save the list (the watchdog may be busy). Try again in a minute.", "Watched issues", "OK", "Warning"); return
+                [void]$msgBox.Show($dlg, "Couldn't save the list (the watchdog may be busy). Try again in a minute.", "Watched issues", "OK", "Warning"); return
             }
             Log "Watched issues: added #$num"
             & $fill
@@ -8328,7 +8709,7 @@ function Show-WatchedIssues {
             if (-not $list.SelectedItems.Count) { return }
             $num = [int]$list.SelectedItems[0].Tag.number
             if (-not (Update-WatchedIssueFile ({ param($l) @($l | Where-Object { [int]$_.number -ne $num }) }.GetNewClosure()))) {
-                [void][System.Windows.Forms.MessageBox]::Show($dlg, "Couldn't save the list (the watchdog may be busy). Try again in a minute.", "Watched issues", "OK", "Warning"); return
+                [void]$msgBox.Show($dlg, "Couldn't save the list (the watchdog may be busy). Try again in a minute.", "Watched issues", "OK", "Warning"); return
             }
             Log "Watched issues: removed #$num"
             $st.Events.Remove($num)
@@ -8361,6 +8742,7 @@ function Show-WatchedIssues {
     & $fill
     & $show
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
 }
@@ -8388,17 +8770,25 @@ function Get-WatchdogSetupState {
 function Update-WatchdogTaskAction {
     try {
         $q = Get-TaskQuick $watchdogTaskName
-        if (-not $q -or $q.Execute -notmatch 'wscript') { return }
+        if (-not $q) { return }
+        # 7 is what Task Scheduler gives a task by itself: below-normal priority, which the watchdog only gets rid of once
+        # its script runs. On a busy PC, starting PowerShell alone took minutes with it (see install-watchdog-task.ps1).
+        if ($q.Execute -notmatch 'wscript' -and $q.Priority -eq 7 -and $q.Arguments -match 'gateway-watchdog\.ps1"?\s*$') {
+            $t = Get-ScheduledTask -TaskName $watchdogTaskName -ErrorAction Stop; $t.Settings.Priority = 5
+            Set-ScheduledTask -TaskName $watchdogTaskName -Settings $t.Settings -ErrorAction Stop | Out-Null
+            Log "Watchdog task: now starts with normal priority"
+        }
+        if ($q.Execute -notmatch 'wscript') { return }
         $t = Get-ScheduledTask -TaskName $watchdogTaskName -ErrorAction Stop
         if ("$($t.Actions[0].Execute)" -notmatch 'wscript' -or "$($t.Actions[0].Arguments)" -notmatch '^\s*"?([^"]+\\gateway-watchdog)\.vbs"?\s*$') { return }
         $ps1 = "$($Matches[1]).ps1"
         if (-not (Test-Path -LiteralPath $ps1)) { return }
         $sys = "$env:SystemRoot\System32"
         $a = New-ScheduledTaskAction -Execute "$sys\conhost.exe" -Argument "--headless `"$sys\WindowsPowerShell\v1.0\powershell.exe`" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$ps1`""
-        $t.Settings.ExecutionTimeLimit = 'PT10M'
+        $t.Settings.ExecutionTimeLimit = 'PT10M'; $t.Settings.Priority = 5
         Set-ScheduledTask -TaskName $watchdogTaskName -Action $a -Settings $t.Settings -ErrorAction Stop | Out-Null
         Log "Watchdog task: now starts PowerShell directly instead of through VBScript"
-    } catch { Log "Watchdog task: not switched from VBScript: $($_.Exception.Message)" }
+    } catch { Log "Watchdog task: not brought up to date: $($_.Exception.Message)" }
 }
 # Copies the watchdog into ~\.openclaw (unless it's already there) and registers its task with the
 # installer's own script.
@@ -8427,7 +8817,7 @@ function Show-QuickSetup {
     $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
     $dlg.BackColor = $colorBg
     if ($form.Icon) { $dlg.Icon = $form.Icon }
-    $gray = [System.Drawing.Color]::DimGray
+    $gray = $colorDim
     $small = New-Object System.Drawing.Font("Segoe UI", 8)
     $mk = {
         param($type, $parent, $x, $y, $w, $h, $text)
@@ -8449,9 +8839,9 @@ function Show-QuickSetup {
     $gwTaskOk = [bool](Get-TaskQuick $TaskName)
     $ok = [string][char]0x2713
     $l01 = & $mk Label $g0 12 20 555 20 $(if ($gwTaskOk) { "$ok  Gateway task '$TaskName' found" } else { "!  No '$TaskName' task yet: $(if ($script:openClawMissing) { 'Install OpenClaw' } else { 'Diagnose && Fix' }) in the main window sets that up" })
-    $l01.ForeColor = $(if ($gwTaskOk) { [System.Drawing.Color]::DarkGreen } else { [System.Drawing.Color]::DarkOrange })
+    $l01.ForeColor = $(if ($gwTaskOk) { $colorGood } else { $colorWarn })
     $l02 = & $mk Label $g0 12 42 555 20 $(if ($script:gatewayUp) { "$ok  Gateway answering on port 18789" } else { "!  Gateway not answering right now (it may still be starting)" })
-    $l02.ForeColor = $(if ($script:gatewayUp) { [System.Drawing.Color]::DarkGreen } else { [System.Drawing.Color]::DarkOrange })
+    $l02.ForeColor = $(if ($script:gatewayUp) { $colorGood } else { $colorWarn })
 
     # Keep it running
     $wdState = Get-WatchdogSetupState
@@ -8526,25 +8916,26 @@ function Show-QuickSetup {
     $btnTest.Add_Click({
         try {
             $url = $txtHook.Text.Trim()
-            if (-not $url) { $lblTest.ForeColor = [System.Drawing.Color]::DarkRed; $lblTest.Text = "Paste a webhook URL first."; return }
-            if ($url -notmatch $hookPattern) { $lblTest.ForeColor = [System.Drawing.Color]::DarkRed; $lblTest.Text = "That isn't a Discord webhook URL."; return }
+            if (-not $url) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "Paste a webhook URL first."; return }
+            if ($url -notmatch $hookPattern) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "That isn't a Discord webhook URL."; return }
             $lblTest.ForeColor = $colorText; $lblTest.Text = "Sending..."; $dlg.Cursor = 'WaitCursor'; $dlg.Refresh()
             $res = Send-AlertNow '' 'Test from the Unofficial Upgrade Tool for OpenClaw' 'Phone alerts are set up. Gateway down / back up / auto-fix messages will arrive here.' $url
             $dlg.Cursor = 'Default'
-            if ($res -eq 'sent') { $lblTest.ForeColor = [System.Drawing.Color]::Green; $lblTest.Text = "Sent -- check Discord." }
-            else { $lblTest.ForeColor = [System.Drawing.Color]::DarkRed; $lblTest.Text = $res }
+            if ($res -eq 'sent') { $lblTest.ForeColor = $colorGood; $lblTest.Text = "Sent -- check Discord." }
+            else { $lblTest.ForeColor = $colorBad; $lblTest.Text = $res }
         } catch { $dlg.Cursor = 'Default'; $lblTest.Text = "failed: $($_.Exception.Message)" }
     }.GetNewClosure())
     $btnApply.Add_Click({
         $url = $txtHook.Text.Trim()
         if ($url -and $url -notmatch $hookPattern) {
-            [void][System.Windows.Forms.MessageBox]::Show($dlg, "That doesn't look like a Discord webhook URL (https://discord.com/api/webhooks/...). Clear it to skip phone alerts.", "Quick setup", "OK", "Warning")
+            [void]$msgBox.Show($dlg, "That doesn't look like a Discord webhook URL (https://discord.com/api/webhooks/...). Clear it to skip phone alerts.", "Quick setup", "OK", "Warning")
             return
         }
         $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
     }.GetNewClosure())
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     $result = $dlg.ShowDialog($form)
     $applied = ($result -eq [System.Windows.Forms.DialogResult]::OK)
     $done = New-Object System.Collections.Generic.List[string]
@@ -8593,7 +8984,7 @@ function Show-QuickSetup {
     Update-WatchdogButton
     Update-IssuesLink
     if ($failed.Count) {
-        [void][System.Windows.Forms.MessageBox]::Show($form, "Some of the setup didn't work:`n`n$($failed -join "`n")`n`nThe rest is done.", "Quick setup", "OK", "Warning")
+        [void]$msgBox.Show($form, "Some of the setup didn't work:`n`n$($failed -join "`n")`n`nThe rest is done.", "Quick setup", "OK", "Warning")
     }
     if ($applied -and $chkDiag.Checked) { try { Show-DiagnoseDialog } catch { Log "SETUP DIAGNOSE ERROR: $($_.Exception.Message)" } }
     if ($applied -and $chkTour.Checked) { try { Show-Tour } catch { Log "SETUP TOUR ERROR: $($_.Exception.Message)" } }
@@ -8914,6 +9305,7 @@ function Confirm-Restore($Owner, $Backup, $Need = $null) {
     $no = New-Object System.Windows.Forms.Button; $no.Location = New-Object System.Drawing.Point(407, 336); $no.Size = New-Object System.Drawing.Size(95, 30); $no.Text = "Cancel"; $no.DialogResult = "Cancel"
     $d.Controls.AddRange(@($h, $t, $c, $ok, $no)); Set-FlatButtonStyle $ok $true; Set-FlatButtonStyle $no
     $d.CancelButton = $no; $d.ActiveControl = $no
+    Set-WindowLook $d
     $res = $(if ($d.ShowDialog($Owner) -eq [System.Windows.Forms.DialogResult]::OK) { $c.Checked } else { $null })
     $d.Dispose()
     $res
@@ -8941,7 +9333,7 @@ function Show-Backups {
     $dlg.StartPosition = "CenterParent"; $dlg.FormBorderStyle = "FixedDialog"; $dlg.MaximizeBox = $false; $dlg.MinimizeBox = $false
     $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9); $dlg.BackColor = $colorBg
     if ($form.Icon) { $dlg.Icon = $form.Icon }
-    $gray = [System.Drawing.Color]::DimGray; $amber = [System.Drawing.Color]::FromArgb(255, 200, 100, 0)
+    $gray = $colorDim; $amber = $colorWarn
     $small = New-Object System.Drawing.Font("Segoe UI", 8)
     $mk = {
         param($type, $parent, $x, $y, $w, $h, $text)
@@ -9034,7 +9426,7 @@ function Show-Backups {
             [void]$it.SubItems.Add($(if ($b.Tested -eq $true) { 'yes, tested' } elseif ($b.Tested -eq $false) { 'NO, test failed' } else { 'not tested yet' }))
             [void]$it.SubItems.Add($(if ("$($b.Where)" -eq 'both') { 'here and in the second folder' } elseif ("$($b.Where)" -eq 'second') { 'only in the second folder' } elseif ("$($cfg.copyTo)") { 'only here' } else { 'here (no second copy set up)' }))
             $it.Tag = $b
-            if ($b.Tested -eq $false) { $it.ForeColor = [System.Drawing.Color]::DarkRed } elseif ($b.Tested -eq $true) { $it.ForeColor = [System.Drawing.Color]::DarkGreen }
+            if ($b.Tested -eq $false) { $it.ForeColor = $colorBad } elseif ($b.Tested -eq $true) { $it.ForeColor = $colorGood }
             [void]$lv.Items.Add($it)
             if ($b.Name -in $keepSel) { $it.Selected = $true }
         }
@@ -9044,7 +9436,7 @@ function Show-Backups {
             $s = Get-BackupStatus
             $old = @($lv.Items | Where-Object { "$($_.Tag.Kind)" -eq 'aside' -and ([datetime]$_.Tag.At) -lt (Get-Date).AddDays(-14) })
             if (-not @($j.backups | Where-Object { $_ }).Count) { $lblRun.Text = "No backups yet."; $lblRun.ForeColor = $amber }
-            elseif ($s -and "$($s.error)") { $lblRun.Text = "The last backup failed: $($s.error)"; $lblRun.ForeColor = [System.Drawing.Color]::DarkRed }
+            elseif ($s -and "$($s.error)") { $lblRun.Text = "The last backup failed: $($s.error)"; $lblRun.ForeColor = $colorBad }
             elseif ("$($cfg.copyTo)" -and $j.secondReachable -eq $false) { $lblRun.Text = "Can't reach the second folder right now ($($cfg.copyTo))."; $lblRun.ForeColor = $amber }
             elseif ($old) { $lblRun.Text = "What was set aside on $(([datetime]$old[-1].Tag.At).ToString('MMM d')) is still here, with the credentials and chats of then. If all is well, you can delete it."; $lblRun.ForeColor = $gray }
             else { $lblRun.Text = "" }
@@ -9064,17 +9456,17 @@ function Show-Backups {
             try { $r.PS.EndInvoke($r.Async) | Out-Null } catch {}
             $r.PS.Dispose(); $st.Run = $null
             if ($st.What -eq 'list') {
-                if ($st.Json) { & $fill ($st.Json | ConvertFrom-Json) } else { $lblRun.Text = "Couldn't list the backups."; $lblRun.ForeColor = [System.Drawing.Color]::DarkRed }
+                if ($st.Json) { & $fill ($st.Json | ConvertFrom-Json) } else { $lblRun.Text = "Couldn't list the backups."; $lblRun.ForeColor = $colorBad }
                 & $buttons; return
             }
             $now = Get-BackupSettings
             switch ("$($st.Result)") {
-                'ok' { & $say $(if ($st.What -eq 'test') { $st.Last } else { "Backed up$(if ($now.test) { ', and it can be restored' }).$(if ("$($now.copyTo)") { ' The second copy is made too.' })" }) ([System.Drawing.Color]::DarkGreen) }
+                'ok' { & $say $(if ($st.What -eq 'test') { $st.Last } else { "Backed up$(if ($now.test) { ', and it can be restored' }).$(if ("$($now.copyTo)") { ' The second copy is made too.' })" }) ($colorGood) }
                 'copyfail' { & $say "Backed up, but the second copy failed: $((Get-BackupStatus).copyError)." $amber }
-                'gone' { & $say $st.Last ([System.Drawing.Color]::DarkGreen) }
+                'gone' { & $say $st.Last ($colorGood) }
                 'busy' { & $say 'Another backup is running already (the watchdog may have started it). Try again in a few minutes.' $amber }
-                'fail' { & $say $st.Last ([System.Drawing.Color]::DarkRed) }
-                default { & $say "It stopped unexpectedly. The log is .openclaw\logs\backup.log." ([System.Drawing.Color]::DarkRed) }
+                'fail' { & $say $st.Last ($colorBad) }
+                default { & $say "It stopped unexpectedly. The log is .openclaw\logs\backup.log." ($colorBad) }
             }
             Log "Backups window: $($st.What) -> $($st.Result)"
             Update-BackupStats
@@ -9093,12 +9485,12 @@ function Show-Backups {
                 if ($full -eq "$([IO.Path]::GetFullPath($backupDir).TrimEnd('\'))\") { $why = "That's the folder the backups are already in. A second copy only helps somewhere else." }
                 elseif ($full.StartsWith("$(Join-Path $env:USERPROFILE '.openclaw')\", [StringComparison]::OrdinalIgnoreCase)) { $why = "The second folder can't be inside .openclaw: every backup would contain the ones before it." }
             }
-            if ($why) { [void][System.Windows.Forms.MessageBox]::Show($dlg, $why, "Backups", "OK", "Warning"); return $null }
+            if ($why) { [void]$msgBox.Show($dlg, $why, "Backups", "OK", "Warning"); return $null }
             if ([IO.Path]::GetPathRoot($to) -eq [IO.Path]::GetPathRoot($backupDir)) {
-                $a = [System.Windows.Forms.MessageBox]::Show($dlg, "$to is on the same drive as the first copy, so it won't help if that drive fails.`n`nUse it anyway?", "Backups", "YesNo", "Question")
+                $a = $msgBox.Show($dlg, "$to is on the same drive as the first copy, so it won't help if that drive fails.`n`nUse it anyway?", "Backups", "YesNo", "Question")
                 if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { return $null }
             } elseif (-not (Test-Path -LiteralPath $to -PathType Container)) {
-                $a = [System.Windows.Forms.MessageBox]::Show($dlg, "Can't find $to right now.`n`nUse it anyway? Backups are copied there whenever it can be reached.", "Backups", "YesNo", "Question")
+                $a = $msgBox.Show($dlg, "Can't find $to right now.`n`nUse it anyway? Backups are copied there whenever it can be reached.", "Backups", "YesNo", "Question")
                 if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { return $null }
             }
         }
@@ -9106,7 +9498,7 @@ function Show-Backups {
     }.GetNewClosure()
     $save = {
         $n = & $read; if (-not $n) { return $false }
-        try { Save-BackupSettings $n } catch { [void][System.Windows.Forms.MessageBox]::Show($dlg, "Couldn't save: $($_.Exception.Message)", "Backups", "OK", "Warning"); return $false }
+        try { Save-BackupSettings $n } catch { [void]$msgBox.Show($dlg, "Couldn't save: $($_.Exception.Message)", "Backups", "OK", "Warning"); return $false }
         foreach ($k in @($n.Keys)) { $cfg[$k] = $n[$k] }
         $txtCopy.Text = $n.copyTo
         Log "Backup settings saved: on=$($n.enabled) $($n.every) $($n.day) $($n.hour):00 keep=$($n.keep) test=$($n.test) second=$([bool]$n.copyTo)"
@@ -9116,7 +9508,7 @@ function Show-Backups {
         try {
             $was = [bool]$cfg.enabled
             if (-not (& $save)) { return }
-            & $say $(if ($cfg.enabled -and -not $was) { "Saved. The first one starts within about 5 minutes, while the gateway is up." } else { "Saved." }) ([System.Drawing.Color]::DarkGreen)
+            & $say $(if ($cfg.enabled -and -not $was) { "Saved. The first one starts within about 5 minutes, while the gateway is up." } else { "Saved." }) ($colorGood)
             Update-BackupStats
             if (-not $st.Run) { & $start 'list' '-List' $true }
         } catch { Log "BACKUPS SAVE ERROR: $($_.Exception.Message)" }
@@ -9135,7 +9527,7 @@ function Show-Backups {
         try {
             $b = $lv.SelectedItems[0].Tag
             $need = $(if ("$($b.Kind)" -eq 'aside') { Get-SetAsideNeeds $b } else { $null })
-            if ($need -and $need.Why -and -not $need.Version) { [void][System.Windows.Forms.MessageBox]::Show($dlg, "The installed OpenClaw can't read that data: $($need.Why).`n`nUpgrade OpenClaw first.", "Backups", "OK", "Warning"); return }
+            if ($need -and $need.Why -and -not $need.Version) { [void]$msgBox.Show($dlg, "The installed OpenClaw can't read that data: $($need.Why).`n`nUpgrade OpenClaw first.", "Backups", "OK", "Warning"); return }
             $ws = Confirm-Restore $dlg $b $need
             if ($null -eq $ws) { return }
             $st.Restore = @{ Path = $b.Path; Workspace = $ws; Version = "$($need.Version)" }
@@ -9146,15 +9538,15 @@ function Show-Backups {
         try {
             $sel = @($lv.SelectedItems | ForEach-Object { $_.Tag }); $all = ($sel.Count -eq $lv.Items.Count)
             $second = @($sel | Where-Object { "$($_.Where)" -eq 'both' }).Count; $asides = @($sel | Where-Object { "$($_.Kind)" -eq 'aside' })
-            if ($asides.Count -and $asides.Count -lt $sel.Count) { [void][System.Windows.Forms.MessageBox]::Show($dlg, "Select either backups or what was set aside, not both.", "Backups", "OK", "Information"); return }
+            if ($asides.Count -and $asides.Count -lt $sel.Count) { [void]$msgBox.Show($dlg, "Select either backups or what was set aside, not both.", "Backups", "OK", "Information"); return }
             if ($asides.Count) {
-                $a = [System.Windows.Forms.MessageBox]::Show($dlg, "Delete what was set aside on $(@($asides | ForEach-Object { ([datetime]$_.At).ToString('MMM d, h:mm tt') }) -join ' and on ')? That's OpenClaw's data as it was until then: settings, credentials and chats. Newer ones aren't in it. This can't be undone.", "Backups", "YesNo", "Warning", "Button2")
+                $a = $msgBox.Show($dlg, "Delete what was set aside on $(@($asides | ForEach-Object { ([datetime]$_.At).ToString('MMM d, h:mm tt') }) -join ' and on ')? That's OpenClaw's data as it was until then: settings, credentials and chats. Newer ones aren't in it. This can't be undone.", "Backups", "YesNo", "Warning", "Button2")
                 if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { return }
                 & $say 'Deleting...' $colorText; $st.What = 'delete'; $st.Next = 0; $st.Result = ''; $st.Json = ''
                 $st.Run = Start-BackgroundScript -ScriptText $removeAsideSrc -ArgumentList @(, @($asides | ForEach-Object { $_.Path })); & $buttons; $dlgTimer.Start(); return
             }
             $q = "Delete $(if ($sel.Count -eq 1) { "the backup from $(([datetime]$sel[0].At).ToString('MMM d, h:mm tt'))" } else { "these $($sel.Count) backups" })? This can't be undone.$(if ($second) { "`n`nThe copies in the second folder stay." })$(if ($all) { "`n`nThese are all the backups listed." })"
-            $a = [System.Windows.Forms.MessageBox]::Show($dlg, $q, "Backups", "YesNo", "Warning", "Button2")
+            $a = $msgBox.Show($dlg, $q, "Backups", "YesNo", "Warning", "Button2")
             if ($a -ne [System.Windows.Forms.DialogResult]::Yes) { return }
             $gone = 0
             foreach ($b in $sel) { try { Remove-Item -LiteralPath $b.Path -Force -ErrorAction Stop; $gone++; Log "Backup deleted: $($b.Path)" } catch { Log "Backup NOT deleted: $($b.Path): $($_.Exception.Message)" } }
@@ -9164,13 +9556,14 @@ function Show-Backups {
         } catch { Log "BACKUP DELETE ERROR: $($_.Exception.Message)" }
     }.GetNewClosure())
     $dlg.Add_Shown({
-        if (-not $script0) { $lblRun.Text = "openclaw-backup.ps1 is missing: run this tool's installer again to make or restore backups."; $lblRun.ForeColor = [System.Drawing.Color]::DarkRed; & $buttons; return }
+        if (-not $script0) { $lblRun.Text = "openclaw-backup.ps1 is missing: run this tool's installer again to make or restore backups."; $lblRun.ForeColor = $colorBad; & $buttons; return }
         $lblRun.Text = 'Looking for backups...'; $lblRun.ForeColor = $gray
         & $start 'list' '-List' $true
     }.GetNewClosure())
     $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose() }.GetNewClosure())
     & $buttons
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
     Update-BackupStats
@@ -9229,7 +9622,7 @@ function Show-UpgradeImpact {
     $lblRange.Location = New-Object System.Drawing.Point(15, 268)
     $lblRange.Size = New-Object System.Drawing.Size(775, 52)
     $lblRange.Anchor = "Top, Left, Right"
-    $lblRange.ForeColor = [System.Drawing.Color]::DimGray
+    $lblRange.ForeColor = $colorDim
     $dlg.Controls.Add($lblRange)
 
     $grid = New-Object System.Windows.Forms.ListView
@@ -9247,7 +9640,7 @@ function Show-UpgradeImpact {
     $lblNote.Location = New-Object System.Drawing.Point(15, 510)
     $lblNote.Size = New-Object System.Drawing.Size(650, 80)
     $lblNote.Anchor = "Left, Right, Bottom"
-    $lblNote.ForeColor = [System.Drawing.Color]::DimGray
+    $lblNote.ForeColor = $colorDim
     $lblNote.Text = "Start-up time is the median start-up. Frozen time is how many seconds per hour the gateway's main thread was stalled. Errors come from OpenClaw's own log, whole days only. A change under 15% counts as about the same, and under 2 days after a change is too early to tell. 'PC not busy' leaves out the times other programs used 40% or more of the processor; a change that a busier PC can explain doesn't count. The watchdog also notifies you 3 days after each change."
     $dlg.Controls.Add($lblNote)
 
@@ -9268,8 +9661,8 @@ function Show-UpgradeImpact {
     $dlg.CancelButton = $btnClose
     Set-FlatButtonStyle $btnNotes; Set-FlatButtonStyle $btnClose
 
-    $green = [System.Drawing.Color]::DarkGreen; $red = [System.Drawing.Color]::DarkRed
-    $amber = [System.Drawing.Color]::FromArgb(255, 200, 100, 0); $gray = [System.Drawing.Color]::Gray
+    $green = $colorGood; $red = $colorBad
+    $amber = $colorWarn; $gray = $colorDim
     $fmtT = { param($s) try { ([datetime]$s).ToString('MMM d h:mm tt') } catch { "$s" } }
 
     $lv.Add_SelectedIndexChanged({
@@ -9355,8 +9748,319 @@ function Show-UpgradeImpact {
     $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose() }.GetNewClosure())
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
+}
+
+# What the watchdog found wrong with OpenClaw's settings, unless they've changed since it looked.
+function Get-ConfigMistake($State) {
+    $why = "$($State.configBroken)"; if (-not $why) { return '' }
+    try { $p = Get-OpenClawConfigPath; if (Test-Path -LiteralPath $p) { if ((Get-BytesHash (Read-SharedBytes $p)) -ne "$($State.configHash)" -or $why -eq "it's gone") { return '' } } } catch {}
+    $why
+}
+# ---- Config History (v1.25.0) ------------------------------------------------------------------
+# Every version of openclaw.json there's a copy of: the watchdog's, and the ones that OpenClaw and upgrades left
+# next to it. In a background script, because reading 60 files takes a second or two. Values stay out of it, apart
+# from switches, plain numbers and a few harmless words.
+$configListSrc = @'
+function Format-SettingChange($c) {
+    if ($c.Kind -eq 'added') { "$($c.Name): added$(if ($c.New) { " ($($c.New))" })" } elseif ($c.Kind -eq 'removed') { "$($c.Name): removed$(if ($c.Old) { " (was $($c.Old))" })" }
+    elseif ($c.Old -and $c.New) { "$($c.Name): from $($c.Old) to $($c.New)" } else { "$($c.Name): changed" }
+}
+function Get-ConfigVersions {
+    $path = Get-OpenClawConfigPath; $seen = @{}
+    $read = {
+        param($File, $By, $Kind) try { $b = Read-SharedBytes $File.FullName } catch { return }
+        $v = [pscustomobject]@{ At = $File.LastWriteTime; File = $File.FullName; Hash = Get-BytesHash $b; By = $By; Kind = $Kind; Now = $false; Broken = ''; Settings = $null; Names = ''; Changes = @(); Back = $null; Parts = $false }
+        try { $v.Settings = ConvertTo-SettingList ([Text.Encoding]::UTF8.GetString($b)); $v.Parts = [bool]@($v.Settings.Keys -match '(^|\.)\$include').Count } catch { $v.Broken = $_.Exception.Message }
+        $v
+    }
+    $own = @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.openclaw\config-history" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $configCopyName } | Sort-Object Name | ForEach-Object { & $read $_ ($_.BaseName -replace '^.*_', '') 'copy' })
+    # The same content twice is one version, unless it was in use before it was put back (or is in use again).
+    foreach ($v in $own) { if ($v.By -ne 'back') { $seen[$v.Hash] = $true } elseif (-not $seen[$v.Hash]) { $seen[$v.Hash] = $v.At } }
+    $f = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; $cur = $(if ($f) { & $read $f '' 'now' })
+    if ($cur -and -not $seen[$cur.Hash]) { $seen[$cur.Hash] = $cur.At }
+    $name = [regex]::Escape((Split-Path $path -Leaf))
+    $more = @(Get-ChildItem -LiteralPath (Split-Path $path) -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match "^$name\.(bak(\.\d+)?|last-good|pre-upgrade-.+)$" } | Sort-Object LastWriteTime | ForEach-Object { & $read $_ '' $(if ($_.Name -match 'pre-upgrade') { 'upgrade' } else { 'openclaw' }) } |
+              Where-Object { $_ -and -not $_.Broken -and (-not $seen[$_.Hash] -or ($seen[$_.Hash] -is [datetime] -and $_.At -lt $seen[$_.Hash])) } | ForEach-Object { $seen[$_.Hash] = $true; $_ })
+    $all = @(@($more) + @($own) | Where-Object { $_ } | Sort-Object At)
+    if ($cur) {
+        $top = $(if ($own) { $own[-1] }); if ($top -and $top.Hash -eq $cur.Hash) { $all = @($all | Where-Object { $_ -ne $top }) + $top } else { if ($all -and $cur.At -le $all[-1].At) { $cur.At = Get-Date }; $all += $cur }
+        $all[-1].Now = $true
+    }
+    # Without OpenClaw's own bookkeeping, two of them can be the same.
+    $out = New-Object System.Collections.Generic.List[object]; $base = $null
+    foreach ($v in $all) {
+        if ($base -and $v.Settings) {
+            $c = @(Compare-SettingList $base.Settings $v.Settings)
+            if (-not $c -and $out[-1] -eq $base) { if ($v.Now) { $base.Now = $true; $base.Hash = $v.Hash }; continue }
+            $v.Changes = @($c | ForEach-Object { Format-SettingChange $_ }); $v.Names = Format-SettingNames $c 4
+        }
+        $out.Add($v); if ($v.Settings) { $base = $v }
+    }
+    $nowIs = @($out | Where-Object { $_.Now })[0]
+    foreach ($v in $out) { if (-not $v.Now -and $v.Settings -and $nowIs -and $nowIs.Settings) { $v.Back = @(Compare-SettingList $nowIs.Settings $v.Settings | ForEach-Object { Format-SettingChange $_ }) } }
+    foreach ($v in $out) { $v.Settings = $null }
+    for ($i = $out.Count - 1; $i -ge 0; $i--) { $out[$i] }
+}
+'@
+# Puts one of them back. OpenClaw checks it first, and what's in use now is kept as a version of its own.
+# $Now: the one in use as the window showed it; it may have changed since.
+$configBackSrc = $configSrc + @'
+
+function Restore-ConfigVersion([string]$File, [string]$Now, [bool]$Anyway) {
+    $say = { param($State, $Text = '') [pscustomobject]@{ State = $State; Text = $Text } }
+    try {
+        $path = Get-OpenClawConfigPath; if (Test-Path -LiteralPath "$env:USERPROFILE\.openclaw\upgrade-tool-at-work.json") { return & $say 'busy' }
+        $b = Read-SharedBytes $File; $txt = [Text.Encoding]::UTF8.GetString($b); try { $s = ConvertTo-SettingList $txt } catch { return & $say 'invalid' $_.Exception.Message }
+        $was = $null; $at = Get-Date; if (Test-Path -LiteralPath $path) { $at = (Get-Item -LiteralPath $path -Force).LastWriteTime; $was = Read-SharedBytes $path }
+        if ($was -and (Get-BytesHash $was) -ne $Now) { return & $say 'changed' }
+        # A file that takes in others looks for them next to itself.
+        $look = $File; $tmp = $null; if (@($s.Keys -match '(^|\.)\$include').Count) { $tmp = "$path.check-$PID"; [IO.File]::WriteAllBytes($tmp, $b); $look = $tmp }
+        try { $t = Test-OpenClawConfig $look } finally { if ($tmp) { [IO.File]::Delete($tmp) } }
+        if ($t.Known -and -not $t.Valid) { return & $say 'invalid' (@($t.Why | Select-Object -First 4) -join "`n") }
+        if (-not $t.Known -and -not $Anyway) { return & $say 'unsure' }
+        $dir = "$env:USERPROFILE\.openclaw\config-history"; $top = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $configCopyName } | Sort-Object Name -Descending)[0]
+        if ($was -and -not ($top -and (Get-BytesHash (Read-SharedBytes $top.FullName)) -eq $Now)) { if ($top -and $at -le $top.LastWriteTime) { $at = Get-Date }; $null = Save-ConfigCopy $was $at 'edit' }
+        # Into the same file, which keeps its owner and who may read it. Another program can be reading it right now.
+        $put = { param([byte[]]$Bytes) for ($i = 1; $true; $i++) { try { $f = [IO.File]::Open($path, 'OpenOrCreate', 'Write', 'Read'); try { $f.Write($Bytes, 0, $Bytes.Length); $f.SetLength($Bytes.Length); $f.Flush($true) } finally { $f.Dispose() }; return } catch { if ($i -ge 10) { throw }; Start-Sleep -Milliseconds 300 } } }
+        try { & $put $b; if ((Get-BytesHash (Read-SharedBytes $path)) -ne (Get-BytesHash $b)) { throw "what's in the file now isn't what was written" } } catch { $e = "$($_.Exception.GetBaseException().Message)"; if ($was) { try { & $put $was } catch {} }; return & $say 'failed' $e }
+        $null = Save-ConfigCopy $b (Get-Item -LiteralPath $path -Force).LastWriteTime 'back'
+        & $say 'done'
+    } catch { & $say 'failed' $_.Exception.Message }
+}
+'@
+# True if the gateway is to be started or restarted: the caller closes, and the main window does it.
+function Show-ConfigHistory($Owner = $form) {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Upgrade Tool for OpenClaw - Config History"
+    $dlg.Size = New-Object System.Drawing.Size(860, 640)
+    $dlg.MinimumSize = New-Object System.Drawing.Size(720, 540)
+    $dlg.StartPosition = "CenterParent"
+    $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $dlg.BackColor = $colorBg
+    if ($form.Icon) { $dlg.Icon = $form.Icon }
+    $mk = {
+        param($type, $x, $y, $w, $h, $anchor, $text)
+        $c = New-Object "System.Windows.Forms.$type"
+        $c.Location = New-Object System.Drawing.Point($x, $y)
+        $c.Size = New-Object System.Drawing.Size($w, $h)
+        $c.Anchor = $anchor
+        if ($null -ne $text) { $c.Text = $text }
+        $dlg.Controls.Add($c)
+        $c
+    }
+    $lblTop = & $mk Label 15 12 815 20 "Top, Left, Right" "Reading the versions of OpenClaw's settings..."
+    $lblTop.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold); $lblTop.AutoEllipsis = $true
+    $lblCheck = & $mk Label 15 34 815 34 "Top, Left, Right" ''; $lblCheck.AutoEllipsis = $true
+    $lv = & $mk ListView 15 70 815 230 "Top, Left, Right" $null
+    $lv.View = "Details"; $lv.FullRowSelect = $true; $lv.MultiSelect = $false; $lv.HideSelection = $false
+    foreach ($c in @(@('In use from', 160), @('Changed by', 150), @('What changed', 480))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    $txt = & $mk TextBox 15 308 815 222 "Top, Bottom, Left, Right" ''
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = $colorCard
+    $lblNote = & $mk Label 15 540 440 50 "Bottom, Left, Right" "The watchdog copies each change within 5 minutes and keeps the newest 60. Copies can hold keys and passwords, like the original. They stay on this PC."
+    $lblNote.ForeColor = $colorDim
+    $btnBack = & $mk Button 465 546 145 28 "Bottom, Right" "Put This Back..."; $btnBack.Enabled = $false
+    $btnFolder = & $mk Button 616 546 104 28 "Bottom, Right" "Open Folder"
+    $btnClose = & $mk Button 726 546 104 28 "Bottom, Right" "Close"
+    $btnClose.DialogResult = "Cancel"; $dlg.CancelButton = $btnClose
+    Set-FlatButtonStyle $btnBack -Primary $true; Set-FlatButtonStyle $btnFolder; Set-FlatButtonStyle $btnClose
+
+    $st = @{ Run = $null; Kind = ''; Now = ''; Pick = $null }; $dlgTimer = New-Object System.Windows.Forms.Timer; $dlgTimer.Interval = 200
+    $who = @{ first = '-'; openclaw = 'OpenClaw itself'; edit = 'by hand, or a program'; back = 'put back from here' }
+    $load = {
+        $st.Kind = 'list'; $st.Now = ''; $lv.Items.Clear(); $txt.Text = ''; $lblCheck.Text = ''; $btnBack.Enabled = $false
+        $st.Run = Start-BackgroundScript -ScriptText ($configSrc + "`r`n" + $configListSrc + "`r`nGet-ConfigVersions`r`n'listed'`r`nTest-OpenClawConfig (Get-OpenClawConfigPath) 60") -ArgumentList @(); $dlgTimer.Start()
+    }.GetNewClosure()
+    $fill = {
+        param($Found)
+        $last = $null
+        foreach ($v in $Found) {
+            $it = New-Object System.Windows.Forms.ListViewItem($v.At.ToString('ddd MMM d yyyy, h:mm tt'))
+            [void]$it.SubItems.Add($(if ($v.Kind -eq 'openclaw') { "OpenClaw's own copy" } elseif ($v.Kind -eq 'upgrade') { 'kept by an upgrade' } elseif ($v.By) { $who[$v.By] } else { '-' }))
+            [void]$it.SubItems.Add($(if ($v.Now) { 'In use now. ' } else { '' }) + $(if ($v.Broken) { "It has a mistake: $($v.Broken)" } elseif ($v.Names) { $v.Names } else { 'the oldest copy there is' }))
+            $it.Tag = $v; if ($v.Broken) { $it.ForeColor = $colorBad } elseif ($v.Now) { $it.ForeColor = $colorGood; $st.Now = $v.Hash }
+            $v | Add-Member Until $(if ($last) { $last.At }) -Force; $last = $v; [void]$lv.Items.Add($it)
+        }
+        $n = @($Found).Count; $one = @($Found | Where-Object { $_.Now })[0]
+        $lblTop.Text = $(if (-not $n) { "There's no openclaw.json yet, and no copy of one." } else { "$n version$(if ($n -ne 1) { 's' }) of OpenClaw's settings since $(@($Found)[-1].At.ToString('MMM d'))$(if ($one) { ". The one in use is from $($one.At.ToString('MMM d, h:mm tt'))" } else { '. openclaw.json itself is gone' })." })
+        if (@($Found | Where-Object { $_.Parts }).Count) { $lblNote.Text = 'Your settings take in other files ($include). Those are not kept here: this is only about openclaw.json itself.' }
+        if ($n) { $lblCheck.Text = "Asking OpenClaw whether it's happy with them..."; $lblCheck.ForeColor = $colorDim; $lv.Items[0].Selected = $true }
+    }.GetNewClosure()
+    $lv.Add_SelectedIndexChanged({
+      try {
+        if ($lv.SelectedItems.Count -eq 0) { $btnBack.Enabled = $false; return }
+        $v = $lv.SelectedItems[0].Tag; $l = @("In use from $($v.At.ToString('dddd, MMM d yyyy, h:mm tt')) $(if ($v.Now) { 'until now' } elseif ($v.Until) { "to $($v.Until.ToString('MMM d, h:mm tt'))" })$(if ($v.By -and $v.By -ne 'first') { ". Changed by: $($who[$v.By])" }).", '')
+        if ($v.Broken) { $l += "It can't be read: $($v.Broken)." }
+        elseif ($v.Changes.Count) { $l += "What changed then:"; $l += @($v.Changes | Select-Object -First 100 | ForEach-Object { "   $_" }) } else { $l += "The oldest copy there is, so there's nothing to compare it with." }
+        if ($null -ne $v.Back) { $l += ''; if ($v.Back.Count) { $l += 'Putting it back would change:'; $l += @($v.Back | Select-Object -First 100 | ForEach-Object { "   $_" }) } else { $l += "It's the same as what's in use now." } }
+        $txt.Text = $l -join "`r`n"; $btnBack.Enabled = -not $v.Now -and -not $v.Broken -and -not ($null -ne $v.Back -and -not $v.Back.Count) -and $st.Kind -ne 'back'
+      } catch { Log "CONFIG HISTORY SELECT ERROR: $($_.Exception.Message)" }
+    }.GetNewClosure())
+    $restore = { param([bool]$Anyway) $st.Kind = 'back'; $btnBack.Enabled = $false; $lblCheck.ForeColor = $colorDim; $lblCheck.Text = 'OpenClaw checks that version, then it goes in...'
+        $st.Run = Start-BackgroundScript -ScriptText ("param(`$File, `$Now, `$Anyway)`r`n" + $configBackSrc + "`r`nRestore-ConfigVersion `$File `$Now `$Anyway") -ArgumentList @($st.Pick.File, $st.Now, $Anyway); $dlgTimer.Start() }.GetNewClosure()
+    $dlgTimer.Add_Tick({
+      try {
+        $run = $st.Run; if (-not $run) { $dlgTimer.Stop(); return }
+        if ($st.Kind -eq 'list' -and @($run.Output) -contains 'listed') { $st.Kind = 'check'; & $fill @($run.Output | Where-Object { $_ -isnot [string] -and $_.PSObject.Properties['Hash'] }) }
+        if (-not $run.Async.IsCompleted) { return }
+        $dlgTimer.Stop(); $st.Run = $null; $bad = ''; try { [void]$run.PS.EndInvoke($run.Async) } catch { $bad = $_.Exception.GetBaseException().Message }; $o = @($run.Output)[-1]; $run.PS.Dispose(); $kind = $st.Kind; $st.Kind = ''
+        if ($bad) { Log "CONFIG HISTORY ERROR: $bad"; $lblCheck.Text = "That didn't work: $bad"; $lblCheck.ForeColor = $colorBad; return }
+        if ($kind -eq 'check') {
+            if (-not $lv.Items.Count) { return }
+            if (-not $o.Known) { $lblCheck.Text = "OpenClaw couldn't say this time whether it's happy with the ones in use."; return }
+            if ($o.Valid) { $lblCheck.Text = 'OpenClaw is happy with the ones in use.'; $lblCheck.ForeColor = $colorGood } else { $lblCheck.Text = "OpenClaw can't use them as they are: $(@($o.Why | Select-Object -First 3) -join '; '). A gateway that runs goes on with the settings from before, but it won't start again with these."; $lblCheck.ForeColor = $colorBad }
+            return
+        }
+        $when = $st.Pick.At.ToString('MMM d, h:mm tt'); Log "Config History: the version from $when - $($o.State)"; $lblCheck.Text = ''
+        if ($o.State -eq 'unsure') { if ($msgBox.Show($dlg, "OpenClaw couldn't say this time whether it can use that version. Put it back anyway?`n`nThe one in use now is kept, so you can undo it here.", 'Config History', 'YesNo', 'Question') -eq 'Yes') { & $restore $true } else { $btnBack.Enabled = $true }; return }
+        if ($o.State -ne 'done') {
+            [void]$msgBox.Show($dlg, $(switch ("$($o.State)") { 'invalid' { "OpenClaw as it is today can't use that version, so nothing was changed:`n`n$($o.Text)" } 'changed' { "The settings were changed a moment ago, so nothing was put back. Here's the list again." } 'busy' { "An upgrade or a restore is at work right now. Nothing was changed." } default { "That didn't work, and the settings are as they were: $($o.Text)" } }), 'Config History', 'OK', 'Warning'); & $load; return
+        }
+        if (-not (Test-GatewayPort)) { if ($msgBox.Show($dlg, "The settings from $when are back. The gateway isn't running: start it now?", 'Config History', 'YesNo', 'Question') -eq 'Yes') { $dlg.Tag = 'restart'; $dlg.Close(); return } }
+        else { [void]$msgBox.Show($dlg, "The settings from $when are back.`n`nThe gateway takes them over by itself. For some settings it restarts, and is offline for a few minutes.", 'Config History', 'OK', 'Information') }
+        & $load
+      } catch { $dlgTimer.Stop(); Log "CONFIG HISTORY ERROR: $($_.Exception.Message)" }
+    }.GetNewClosure())
+    $btnBack.Add_Click({
+      try {
+        if ($lv.SelectedItems.Count -eq 0) { return }; $v = $lv.SelectedItems[0].Tag; $st.Pick = $v; $n = @($v.Back).Count
+        $what = $(if ($n) { "This changes:`n" + (@($v.Back | Select-Object -First 8 | ForEach-Object { "  - $_" }) -join "`n") + $(if ($n -gt 8) { "`n  and $($n - 8) more" }) } else { "The settings in use now can't be read, so there's nothing to compare it with." })
+        if ($msgBox.Show($dlg, "Put back OpenClaw's settings from $($v.At.ToString('MMM d, h:mm tt'))?`n`n$what`n`nOpenClaw checks that version first. The one in use now is kept in this list, so you can undo this.", 'Config History', 'OKCancel', 'Question') -eq 'OK') { & $restore $false }
+      } catch { Log "CONFIG HISTORY ERROR: $($_.Exception.Message)" }
+    }.GetNewClosure())
+    $btnFolder.Add_Click({ $f = "$env:USERPROFILE\.openclaw\config-history"; if (-not (Test-Path -LiteralPath $f)) { $f = Split-Path (Get-OpenClawConfigPath) }; if (Test-Path -LiteralPath $f) { Start-Process explorer.exe "`"$f`"" } }.GetNewClosure())
+    $dlg.Add_Shown({ try { & $load } catch { Log "CONFIG HISTORY ERROR: $($_.Exception.Message)" } }.GetNewClosure())
+    $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose(); if ($st.Run) { try { [void]$st.Run.PS.BeginStop($null, $null) } catch {} } }.GetNewClosure())
+    Limit-ToScreen $dlg
+    Set-WindowLook $dlg
+    [void]$dlg.ShowDialog($Owner)
+    $again = "$($dlg.Tag)" -eq 'restart'; $dlg.Dispose()
+    if ($again -and $btnRestartGateway.Enabled) { [void]$form.BeginInvoke([Action]{ $btnRestartGateway.PerformClick() }); $true }
+}
+
+# ---- Gateway Memory (v1.25.0) ------------------------------------------------------------------
+# From the watchdog's gateway-memory.csv, one line every 5 minutes. The next two functions are the same as in
+# gateway-watchdog.ps1 (a test compares them).
+function Format-MemoryGB([double]$MB) { if ($MB -lt 1000) { "{0:N0} MB" -f $MB } else { "{0:N1} GB" -f ($MB / 1024) } }
+function Get-MemoryGrowth([string[]]$Lines, [string]$Of) {
+    $c = [Globalization.CultureInfo]::InvariantCulture
+    $r = @(foreach ($l in $Lines) { $x = $l.Split(','); if ($x.Count -ge 5 -and "$($x[1]),$($x[2])" -eq $Of) { $t = [datetime]::ParseExact($x[0], 'yyyy-MM-ddTHH:mm', $c); if (($t - [datetime]::ParseExact($x[2], 'yyyy-MM-ddTHH:mm:ss', $c)).TotalMinutes -ge 60) { [pscustomobject]@{ T = $t; MB = [double]$x[3] } } } })
+    if ($r.Count -lt 24 -or ($r[-1].T - $r[0].T).TotalHours -lt 12) { return $null }
+    $q = [math]::Floor($r.Count / 4); $mid = { param($p) $s = @($p | Sort-Object MB); $s[[math]::Floor(($s.Count - 1) / 2)].MB }
+    $days = ($r[-1 - [math]::Floor($q / 2)].T - $r[[math]::Floor($q / 2)].T).TotalDays
+    ((& $mid $r[(-$q)..-1]) - (& $mid $r[0..($q - 1)])) / $days
+}
+function Get-PCMemoryGB { try { Add-Type -AssemblyName Microsoft.VisualBasic; $i = New-Object Microsoft.VisualBasic.Devices.ComputerInfo; @(($i.AvailablePhysicalMemory / 1GB), ($i.TotalPhysicalMemory / 1GB)) } catch { @(0, 0) } }
+function Get-MemoryHistory([int]$Days = 7) {
+    $c = [Globalization.CultureInfo]::InvariantCulture; $from = (Get-Date).AddDays(-$Days); $l = @()
+    try { $l = [IO.File]::ReadAllLines("$env:USERPROFILE\.openclaw\logs\gateway-memory.csv") } catch {}
+    $l = @($l | Select-Object -Skip ([math]::Max(1, $l.Count - 300 * $Days)))
+    $rows = @(foreach ($x in $l) { $v = $x.Split(','); if ($v.Count -lt 5) { continue }; try { $t = [datetime]::ParseExact($v[0], 'yyyy-MM-ddTHH:mm', $c); if ($t -ge $from) { [pscustomobject]@{ T = $t; Of = "$($v[1]),$($v[2])"; MB = [double]::Parse($v[3], $c); Work = [double]::Parse($v[4], $c) } } } catch {} })
+    $runs = @(foreach ($g in ($rows | Group-Object Of)) {
+        $r = @($g.Group); [pscustomobject]@{ Of = $g.Name; Born = [datetime]::ParseExact($g.Name.Split(',')[1], 'yyyy-MM-ddTHH:mm:ss', $c); End = $r[-1].T; Max = ($r | Measure-Object MB -Maximum).Maximum; Last = $r[-1].MB; Grow = (Get-MemoryGrowth $l $g.Name) }
+    })
+    $s = $null; try { $s = Get-Content -LiteralPath "$env:USERPROFILE\.openclaw\watchdog-state.json" -Raw -ErrorAction Stop | ConvertFrom-Json } catch {}
+    [pscustomobject]@{ Rows = $rows; Runs = @($runs | Sort-Object Born -Descending); LimitGB = $(if ($s -and $null -ne $s.memoryLimitGB) { [double]$s.memoryLimitGB } else { $null }); HeapMB = [double]$s.memoryHeapMB; Of = "$($s.memoryOf)" }
+}
+function Format-MemoryGrowth($MB) { if ($null -eq $MB) { 'too early to say' } elseif ([math]::Abs($MB) -lt 50) { 'steady' } elseif ($MB -gt 0) { "grows by $(Format-MemoryGB $MB) a day" } else { "shrinks by $(Format-MemoryGB (-$MB)) a day" } }
+# True if the gateway is to be restarted: the caller closes, and the main window does it.
+function Show-GatewayMemory($Owner = $form) {
+    $mem = Get-MemoryHistory 7; $rows = $mem.Rows; $live = @($mem.Runs)[0]; $on = $live -and ((Get-Date) - $live.End).TotalMinutes -lt 20; $wdp = Get-WatchdogPrefs
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Upgrade Tool for OpenClaw - Gateway Memory"
+    $dlg.Size = New-Object System.Drawing.Size(860, 600)
+    $dlg.MinimumSize = New-Object System.Drawing.Size(720, 520)
+    $dlg.StartPosition = "CenterParent"
+    $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $dlg.BackColor = $colorBg
+    if ($form.Icon) { $dlg.Icon = $form.Icon }
+    $mk = {
+        param($type, $x, $y, $w, $h, $anchor, $text)
+        $c = New-Object "System.Windows.Forms.$type"
+        $c.Location = New-Object System.Drawing.Point($x, $y)
+        $c.Size = New-Object System.Drawing.Size($w, $h)
+        $c.Anchor = $anchor
+        if ($null -ne $text) { $c.Text = $text }
+        $dlg.Controls.Add($c)
+        $c
+    }
+    $pc = Get-PCMemoryGB
+    $lblTop = & $mk Label 15 12 815 20 "Top, Left, Right" $(if ($on) { "The gateway uses $(Format-MemoryGB $live.Last) of memory: $(Format-MemoryGrowth $live.Grow)" } elseif ($live) { "The gateway isn't running. At last it used $(Format-MemoryGB $live.Last)" } else { "The watchdog hasn't measured anything yet" })
+    $lblTop.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
+    $heap = $(if ($mem.HeapMB) { "Node.js lets it use up to $(Format-MemoryGB $mem.HeapMB) for its own data." } else { 'Node.js lets a program use up to about 4 GB for its own data, less on a small PC.' })
+    $lblSub = & $mk Label 15 36 815 48 "Top, Left, Right" "$(if ($live -and $on) { "Running since $($live.Born.ToString('ddd MMM d, h:mm tt')). " })$heap This PC has $("{0:N0}" -f $pc[1]) GB, $("{0:N0}" -f $pc[0]) of them free. A gateway that keeps growing gets slow, and stops when it reaches a limit; a restart gives the memory back."
+    $lblSub.ForeColor = $colorDim
+
+    $chart = & $mk Panel 15 88 815 200 "Top, Left, Right" $null; $chart.BackColor = $colorCard
+    $end = Get-Date; $from = $end.AddDays(-7); $x0 = 56; $y0 = 28; $foot = 24
+    $lim = $(if ($null -ne $wdp.memoryWarnGB) { [double]$wdp.memoryWarnGB } elseif ($null -ne $mem.LimitGB) { $mem.LimitGB } else { [math]::Round([math]::Max(1, [math]::Min(0.75 * [math]::Min(4, $pc[1] / 4), 0.4 * $pc[1])), 1) })
+    $peak = [math]::Max(200.0, [double]($rows | Measure-Object MB -Maximum).Maximum); $most = 1.15 * $peak
+    # The line where it warns is only drawn if it isn't so far up that everything else would be flat.
+    $showLim = $lim -gt 0 -and 1024 * $lim -lt 3 * $peak; if ($showLim) { $most = [math]::Max($most, 1100 * $lim) }
+    $stepMB = @(50, 100, 256, 512, 1024, 2048, 4096, 8192, 16384, 32768 | Where-Object { $most / $_ -le 5 })[0]; if (-not $stepMB) { $stepMB = $most }
+    $chart.Add_Paint({
+        param($sender, $e)
+        try {
+            $g = $e.Graphics; $fT = New-Object System.Drawing.Font("Segoe UI", 8.5, [System.Drawing.FontStyle]::Bold); $fS = New-Object System.Drawing.Font("Segoe UI", 7)
+            $wide = $sender.Width - $x0 - 12; $high = $sender.Height - $y0 - $foot; $bot = $y0 + $high; $sec = ($end - $from).TotalSeconds
+            $g.DrawString("Memory used by the gateway, last 7 days", $fT, $brushText, 6, 4)
+            for ($v = 0; $v -le $most; $v += $stepMB) { $y = [int]($bot - $v / $most * $high); $g.DrawLine($penLine, $x0, $y, $x0 + $wide, $y); $g.DrawString((Format-MemoryGB $v), $fS, $brushDim, 6, $y - 7) }
+            for ($d = $from.Date.AddDays(1); $d -lt $end; $d = $d.AddDays(1)) { $x = [int]($x0 + ($d - $from).TotalSeconds / $sec * $wide); $g.DrawLine($penLine, $x, $y0, $x, $bot); $g.DrawString($d.ToString('ddd d'), $fS, $brushDim, $x + 2, $bot + 5) }
+            if (-not $rows.Count) { $g.DrawString("Nothing here yet. The watchdog measures it every 5 minutes; it needs to be installed and turned on.", $fS, $brushDim, $x0 + 8, $y0 + 24) }
+            $g.SmoothingMode = 'AntiAlias'; $area = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(56, $colorAccent)); $pen = New-Object System.Drawing.Pen($colorAccent, 1.6)
+            # One line per gateway, with a gap where nothing was measured.
+            $part = New-Object System.Collections.Generic.List[System.Drawing.PointF]
+            $flush = { if ($part.Count -gt 1) { $all = New-Object System.Collections.Generic.List[System.Drawing.PointF]; $all.AddRange($part); $all.Add((New-Object System.Drawing.PointF($part[$part.Count - 1].X, $bot))); $all.Add((New-Object System.Drawing.PointF($part[0].X, $bot))); $g.FillPolygon($area, $all.ToArray()); $g.DrawLines($pen, $part.ToArray()) } elseif ($part.Count) { $g.DrawEllipse($pen, $part[0].X - 1, $part[0].Y - 1, 2, 2) }; $part.Clear() }
+            $was = $null
+            foreach ($r in $rows) { if ($was -and ($r.Of -ne $was.Of -or ($r.T - $was.T).TotalMinutes -gt 30)) { & $flush }; $part.Add((New-Object System.Drawing.PointF(($x0 + ($r.T - $from).TotalSeconds / $sec * $wide), ($bot - $r.MB / $most * $high)))); $was = $r }
+            & $flush
+            if ($showLim) { $dash = New-Object System.Drawing.Pen($colorWarn, 1.2); $dash.DashStyle = 'Dash'; $y = [int]($bot - 1024 * $lim / $most * $high); $g.DrawLine($dash, $x0, $y, $x0 + $wide, $y); $dash.Dispose(); $g.DrawString('warns here', $fS, $brushWarn, $x0 + $wide - 54, $y - 13) }
+            $area.Dispose(); $pen.Dispose(); $fT.Dispose(); $fS.Dispose()
+        } catch { if (-not $sender.Tag) { $sender.Tag = 'logged'; Log "MEMORY CHART ERROR: $($_.Exception.Message)" } }
+    }.GetNewClosure())
+    $chart.Add_Resize({ $chart.Invalidate() }.GetNewClosure())
+    $tips = New-Object System.Windows.Forms.ToolTip
+    $chart.Add_MouseMove({
+        param($sender, $e)
+        try {
+            $at = $from.AddSeconds(($e.X - $x0) / [math]::Max(1, $sender.Width - $x0 - 12) * ($end - $from).TotalSeconds); $near = $null; $lo = 0; $hi = $rows.Count - 1
+            while ($lo -lt $hi) { $m = [int][math]::Floor(($lo + $hi) / 2); if ($rows[$m].T -lt $at) { $lo = $m + 1 } else { $hi = $m } }
+            if ($rows.Count -and [math]::Abs(($rows[$lo].T - $at).TotalMinutes) -lt 45) { $near = $rows[$lo] }
+            $tip = $(if ($near) { "$($near.T.ToString('ddd MMM d, h:mm tt')): $(Format-MemoryGB $near.MB), $(Format-MemoryGB $near.Work) of it in memory right then" } else { '' })
+            if ($tips.GetToolTip($sender) -ne $tip) { $tips.SetToolTip($sender, $tip) }
+        } catch {}
+    }.GetNewClosure())
+
+    $lv = & $mk ListView 15 296 815 166 "Top, Bottom, Left, Right" $null
+    $lv.View = "Details"; $lv.FullRowSelect = $true; $lv.MultiSelect = $false; $lv.HideSelection = $false
+    foreach ($c in @(@('Gateway started', 180), @('Ran for', 110), @('Highest', 100), @('At the end', 100), @('Growth', 290))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    foreach ($r in $mem.Runs) {
+        $it = New-Object System.Windows.Forms.ListViewItem($r.Born.ToString('ddd MMM d, h:mm tt')); $here = $on -and $r.Of -eq $live.Of
+        foreach ($s in @("$(Format-Minutes ($r.End - $r.Born).TotalMinutes)$(if ($here) { ', still' })", (Format-MemoryGB $r.Max), $(if ($here) { 'now ' + (Format-MemoryGB $r.Last) } else { Format-MemoryGB $r.Last }), (Format-MemoryGrowth $r.Grow))) { [void]$it.SubItems.Add($s) }
+        if ($r.Grow -ge 50 -and $r.Grow -ge 0.1 * $r.Last) { $it.ForeColor = $colorWarn }
+        [void]$lv.Items.Add($it)
+    }
+
+    $lblWarn = & $mk Label 15 479 192 20 "Bottom, Left" 'Warn me when it uses more than'
+    $num = & $mk NumericUpDown 210 476 60 24 "Bottom, Left" $null
+    $num.Minimum = 0; $num.Maximum = 512; $num.DecimalPlaces = 1; $num.Increment = 0.5; $num.Value = [decimal][math]::Min(512, [math]::Round($lim, 1))
+    $lblGB = & $mk Label 276 479 210 20 "Bottom, Left" 'GB  (0 = never)'
+    $lblNote = & $mk Label 15 508 545 34 "Bottom, Left, Right" $(if ($null -eq $wdp.memoryWarnGB) { "Set for this PC by the watchdog. It tells you once per start of the gateway, here and on your phone (the 'Disk and memory' alerts)." } else { "The watchdog tells you once per start of the gateway, here and on your phone (the 'Disk and memory' alerts)." })
+    $lblNote.ForeColor = $colorDim
+    $btnAgain = & $mk Button 570 508 150 28 "Bottom, Right" "Restart Gateway..."; $btnAgain.Enabled = [bool]$btnRestartGateway.Enabled
+    $btnClose = & $mk Button 726 508 104 28 "Bottom, Right" "Close"
+    $btnClose.DialogResult = "Cancel"; $dlg.CancelButton = $btnClose
+    Set-FlatButtonStyle $btnAgain; Set-FlatButtonStyle $btnClose
+    $start = $num.Value
+    $dlg.Add_FormClosing({ try { if ($num.Value -ne $start) { $p = Get-WatchdogPrefs; $p.memoryWarnGB = [double]$num.Value; Save-WatchdogPrefs $p; Log "Gateway Memory: warns from $($num.Value) GB on" } } catch { Log "MEMORY SAVE ERROR: $($_.Exception.Message)" } }.GetNewClosure())
+    $btnAgain.Add_Click({ try { if ($msgBox.Show($dlg, "Restart the gateway now? That gives its memory back. OpenClaw is offline until it has started again, usually a few minutes.", 'Gateway Memory', 'OKCancel', 'Question') -eq 'OK') { $dlg.Tag = 'restart'; $dlg.Close() } } catch { Log "MEMORY RESTART ERROR: $($_.Exception.Message)" } }.GetNewClosure())
+    Limit-ToScreen $dlg
+    Set-WindowLook $dlg
+    [void]$dlg.ShowDialog($Owner)
+    $again = "$($dlg.Tag)" -eq 'restart'; $dlg.Dispose(); $tips.Dispose()
+    if ($again -and $btnRestartGateway.Enabled) { [void]$form.BeginInvoke([Action]{ $btnRestartGateway.PerformClick() }); $true }
 }
 
 # ---- What Froze It (v1.19.0) -------------------------------------------------------------------
@@ -9381,7 +10085,7 @@ function Show-FreezeCauses {
         $dlg.Controls.Add($c)
         $c
     }
-    $gray = [System.Drawing.Color]::Gray; $amber = [System.Drawing.Color]::FromArgb(255, 170, 60, 0)
+    $gray = $colorDim; $amber = $colorWarn
 
     $lblTop = & $mk Label 15 12 815 20 "Top, Left, Right" $(if ($fz.Episodes.Count) { "Last 7 days: frozen $(Format-Minutes ($fz.Sec / 60)) in $($fz.Episodes.Count) stretch$(if ($fz.Episodes.Count -ne 1) { 'es' }) (45+ seconds of freezes in 5 minutes)" } else { "Last 7 days: no freezes worth explaining (45+ seconds in 5 minutes)" })
     $lblTop.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold)
@@ -9424,7 +10128,7 @@ function Show-FreezeCauses {
     }
 
     $txt = & $mk TextBox 15 458 815 104 "Bottom, Left, Right" ''
-    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = [System.Drawing.Color]::White
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = $colorCard
     $lv.Add_SelectedIndexChanged({
       try {
         if ($lv.SelectedItems.Count -eq 0) { $txt.Text = ''; return }
@@ -9438,7 +10142,7 @@ function Show-FreezeCauses {
     }.GetNewClosure())
 
     $lblNote = & $mk Label 15 574 430 36 "Bottom, Left, Right" "The watchdog works the reason out within 5 minutes of a freeze."
-    $lblNote.ForeColor = [System.Drawing.Color]::DimGray
+    $lblNote.ForeColor = $colorDim
     # Only a processor with fast and slow cores has something to find out.
     if ([OCTool.Speed]::SlowCores()) {
         $btnTest = & $mk Button 473 576 115 28 "Bottom, Right" "Test This PC"
@@ -9452,10 +10156,10 @@ function Show-FreezeCauses {
             try { $run.PS.EndInvoke($run.Async) | Out-Null } catch {}
             $o = @($run.Output)[-1]; $run.PS.Dispose()
             $btnTest.Enabled = $true; $lblNote.Text = $note
-            if ($o -is [string] -or -not $o) { Log "SPEED TEST ERROR: $o"; [void][System.Windows.Forms.MessageBox]::Show($dlg, "The test didn't work: $o", "Speed test", "OK", "Warning"); return }
+            if ($o -is [string] -or -not $o) { Log "SPEED TEST ERROR: $o"; [void]$msgBox.Show($dlg, "The test didn't work: $o", "Speed test", "OK", "Warning"); return }
             $m = Format-SpeedTest $o; Log "Speed test: $m"; & $showSpeed; $s = Get-GatewaySpeedState $TaskName
             if ([double]$o.asIs.fast -lt 50) { $m += " How much more depends on what else is running at the time.`n`n" + $(if ($s.Kept) { 'The gateway already runs at full speed.' } else { "OpenClaw's gateway is a background program like that. 'Give it full speed' changes it." }) }
-            [void][System.Windows.Forms.MessageBox]::Show($dlg, $m, "Speed test", "OK", "Information")
+            [void]$msgBox.Show($dlg, $m, "Speed test", "OK", "Information")
           } catch { Log "SPEED TEST ERROR: $($_.Exception.Message)"; $btnTest.Enabled = $true }
         }.GetNewClosure())
         $btnTest.Add_Click({
@@ -9474,6 +10178,7 @@ function Show-FreezeCauses {
     else { $txt.Text = $(if (Test-Path -LiteralPath (Join-Path $env:USERPROFILE '.openclaw\logs\stall-history.csv')) { 'Nothing to show. That is a good sign.' } else { "The watchdog hasn't recorded anything yet. It needs to be installed and turned on." }) }
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $dlg.Dispose()
 }
@@ -9628,7 +10333,7 @@ function Complete-PluginJob {
     } catch { Log "PLUGIN TEST SAVE ERROR: $($_.Exception.Message)" }
     Log "Plugin test: $($j.Id) $($j.Action) changed=$changed startup=$sec base=$($j.Base)"
     if (-not $changed) {
-        [void][System.Windows.Forms.MessageBox]::Show($form, "Couldn't turn $($j.Id) $($j.Action) -- nothing was changed. The log has OpenClaw's message.", "Plugin test", "OK", "Warning")
+        [void]$msgBox.Show($form, "Couldn't turn $($j.Id) $($j.Action) -- nothing was changed. The log has OpenClaw's message.", "Plugin test", "OK", "Warning")
         return
     }
     if ($j.Action -eq 'off') {
@@ -9643,11 +10348,11 @@ function Complete-PluginJob {
             if ($slow) { $line += "`nSlowest plugins this time: $slow." }
             $line
         } else { "The gateway restarted with $($j.Id) off, but its start-up time couldn't be read from OpenClaw's log -- see the log." }
-        $ans = [System.Windows.Forms.MessageBox]::Show($form, "$res`n`n$($j.Id) is OFF now. Turn it back on? That restarts the gateway again.`n`nYes: turn it back on now.`nNo: keep it off for now (turn it back on any time from Plugin Times).", "Plugin test result", "YesNo", "Question")
+        $ans = $msgBox.Show($form, "$res`n`n$($j.Id) is OFF now. Turn it back on? That restarts the gateway again.`n`nYes: turn it back on now.`nNo: keep it off for now (turn it back on any time from Plugin Times).", "Plugin test result", "YesNo", "Question")
         if ($ans -eq 'Yes') { Start-PluginJob $j.Id 'on' }
         else { Append-Log "$($j.Id) is still OFF. Turn it back on from Plugin Times when you want it." }
     } else {
-        [void][System.Windows.Forms.MessageBox]::Show($form, "$($j.Id) is back on.$(if ($null -ne $sec) { " Start-up with it: $(Format-StartSec $sec)." })", "Plugin test", "OK", "Information")
+        [void]$msgBox.Show($form, "$($j.Id) is back on.$(if ($null -ne $sec) { " Start-up with it: $(Format-StartSec $sec)." })", "Plugin test", "OK", "Information")
     }
 }
 
@@ -9676,7 +10381,7 @@ function Show-PluginTimes {
     $lblWhy.Location = New-Object System.Drawing.Point(15, 36)
     $lblWhy.Size = New-Object System.Drawing.Size(815, 34)
     $lblWhy.Anchor = "Top, Left, Right"
-    $lblWhy.ForeColor = [System.Drawing.Color]::DimGray
+    $lblWhy.ForeColor = $colorDim
     $lblWhy.Text = "Plugins load side by side, so plugins that finish together with the slowest one are often just waiting behind it. The real measure is a start-up without it: select a plugin and click Test."
     $dlg.Controls.Add($lblWhy)
 
@@ -9698,7 +10403,7 @@ function Show-PluginTimes {
     $lblFoot.Location = New-Object System.Drawing.Point(15, 480)
     $lblFoot.Size = New-Object System.Drawing.Size(815, 48)
     $lblFoot.Anchor = "Left, Right, Bottom"
-    $lblFoot.ForeColor = [System.Drawing.Color]::DimGray
+    $lblFoot.ForeColor = $colorDim
     $lblFoot.Text = "From the last $(@($pt.Starts).Count) start-up(s) in the watchdog's daily digests." + $(if ($pt.FullData -lt @($pt.Starts).Count) { " Before upgrade tool v1.13.0 only the 5 slowest plugins of each start-up were kept, so other plugins show '-' until the next start-up." } else { '' }) + " Checking which plugins are on..."
     $dlg.Controls.Add($lblFoot)
 
@@ -9752,8 +10457,8 @@ function Show-PluginTimes {
             [void]$it.SubItems.Add((Format-StartSec $r.Max))
             [void]$it.SubItems.Add($(if ($r.Seen) { "$($r.Seen)" } else { '-' }))
             [void]$it.SubItems.Add((& $testText $lastTests[$r.Id]))
-            if ($info -and -not $info.Enabled) { $it.ForeColor = [System.Drawing.Color]::DarkRed }
-            elseif ($null -ne $r.Median -and $null -ne $pt.TypicalSec -and $r.Median -ge 0.25 * [double]$pt.TypicalSec) { $it.ForeColor = [System.Drawing.Color]::FromArgb(255, 170, 60, 0) }
+            if ($info -and -not $info.Enabled) { $it.ForeColor = $colorBad }
+            elseif ($null -ne $r.Median -and $null -ne $pt.TypicalSec -and $r.Median -ge 0.25 * [double]$pt.TypicalSec) { $it.ForeColor = $colorWarn }
             $it.Tag = [pscustomobject]@{ Id = $r.Id; Info = $info }
             [void]$lv.Items.Add($it)
             if ($sel -and $r.Id -eq $sel) { $it.Selected = $true }
@@ -9776,7 +10481,7 @@ function Show-PluginTimes {
         $tag = $lv.SelectedItems[0].Tag
         $id = $tag.Id
         if ($tag.Info -and -not $tag.Info.Enabled) {
-            $ok = [System.Windows.Forms.MessageBox]::Show($dlg, "Turn the $id plugin back on?`n`nThis runs 'openclaw plugins enable $id' and restarts the gateway. The gateway is offline until it has started again (recently about $(Format-StartSec $pt.TypicalSec)).", "Turn plugin back on", "OKCancel", "Question")
+            $ok = $msgBox.Show($dlg, "Turn the $id plugin back on?`n`nThis runs 'openclaw plugins enable $id' and restarts the gateway. The gateway is offline until it has started again (recently about $(Format-StartSec $pt.TypicalSec)).", "Turn plugin back on", "OKCancel", "Question")
             if ($ok -ne 'OK') { return }
             $dlg.Tag = "on|$id"; $dlg.Close(); return
         }
@@ -9786,7 +10491,7 @@ function Show-PluginTimes {
                "2. Restarts the gateway and times the start-up. The gateway is offline until it's up again$(if ($null -ne $pt.TypicalSec) { " (recently about $(Format-StartSec $pt.TypicalSec))" }).`n" +
                "3. Shows the result and asks whether to turn $id back on (another restart) or keep it off.`n`n" +
                "While $id is off, whatever it provides stops working.$what The watchdog is paused during the test."
-        $ok = [System.Windows.Forms.MessageBox]::Show($dlg, $msg, "Test start-up without $id", "OKCancel", "Question")
+        $ok = $msgBox.Show($dlg, $msg, "Test start-up without $id", "OKCancel", "Question")
         if ($ok -ne 'OK') { return }
         $dlg.Tag = "off|$id"; $dlg.Close()
       } catch { Log "PLUGIN TEST CLICK ERROR: $($_.Exception.Message)" }
@@ -9829,12 +10534,16 @@ function Show-PluginTimes {
     $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose() }.GetNewClosure())
 
     Limit-ToScreen $dlg
+    Set-WindowLook $dlg
     [void]$dlg.ShowDialog($form)
     $tagOut = "$($dlg.Tag)"
     $dlg.Dispose()
     if ($tagOut -match '^(on|off)\|(.+)$') { Start-PluginJob $Matches[2] $Matches[1] }
 }
 
+$btnConfig.Add_Click({ try { [void](Show-ConfigHistory) } catch { Log "CONFIG HISTORY ERROR: $($_.Exception.Message)" } })
+$btnMemory.Add_Click({ try { [void](Show-GatewayMemory) } catch { Log "GATEWAY MEMORY ERROR: $($_.Exception.Message)" } })
+$btnFreezes.Add_Click({ try { Show-FreezeCauses } catch { Log "WHAT FROZE IT ERROR: $($_.Exception.Message)" } })
 $btnDiagnose.Add_Click({ try { Show-DiagnoseDialog } catch { Log "DIAGNOSE ERROR: $($_.Exception.Message)" } })
 $linkSecurity.Add_Click({ try { Show-DiagnoseDialog 'security' } catch { Log "SECURITY CHECK ERROR: $($_.Exception.Message)" } })
 $btnReport.Add_Click({ try { Show-UpstreamReport } catch { Log "REPORT ERROR: $($_.Exception.Message)" } })
@@ -9846,7 +10555,7 @@ $btnUpgrade.Add_Click({
     if ($script:openClawMissing -or $script:openClawNew) { Show-InstallOpenClaw; return }
     $to = Get-UpgradeTarget; $cv = ConvertTo-PlainVersion $lblCurrent.Text; $lv = ConvertTo-PlainVersion $script:lineVersion
     if ($to -eq 'extended-stable' -and $cv -and $lv -and $cv -gt $lv) {
-        [System.Windows.Forms.MessageBox]::Show("There's nothing to upgrade to right now.`n`nThis PC goes with OpenClaw's extended-stable releases. The newest of those is $lv, and you already have $cv. The tool tells you once extended-stable has passed it.`n`nTo go to $lv now, which is a step back, use Rollback. To get the newest release instead, change it in Settings.", "Upgrade", "OK", "Information") | Out-Null
+        $msgBox.Show("There's nothing to upgrade to right now.`n`nThis PC goes with OpenClaw's extended-stable releases. The newest of those is $lv, and you already have $cv. The tool tells you once extended-stable has passed it.`n`nTo go to $lv now, which is a step back, use Rollback. To get the newest release instead, change it in Settings.", "Upgrade", "OK", "Information") | Out-Null
         return
     }
     $pf = Show-PreflightDialog -Target $to -Action "Upgrade"
@@ -9855,7 +10564,7 @@ $btnUpgrade.Add_Click({
   } catch {
     Log "UPGRADE CLICK ERROR: $($_.Exception.Message)"
     Set-Busy $false; Enable-ActionButtons
-    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = $colorBad
   }
 })
 
@@ -9872,7 +10581,7 @@ $btnUpdatePlugins.Add_Click({
   } catch {
     Log "PLUGINS CLICK ERROR: $($_.Exception.Message)"
     Set-Busy $false; Enable-ActionButtons
-    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = $colorBad
   }
 })
 
@@ -9891,12 +10600,17 @@ $btnRunDoctor.Add_Click({
   } catch {
     Log "DOCTOR CLICK ERROR: $($_.Exception.Message)"
     Set-Busy $false; Enable-ActionButtons
-    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = $colorBad
   }
 })
 
 $btnRestartGateway.Add_Click({
   try {
+    $why = ''; try { $why = Get-ConfigMistake (Get-Content -LiteralPath "$env:USERPROFILE\.openclaw\watchdog-state.json" -Raw -ErrorAction Stop | ConvertFrom-Json) } catch {}
+    if ($why -and $script:gatewayUp) {
+        $a = $msgBox.Show($form, "OpenClaw's settings have a mistake: $why.`n`nThe gateway still runs with the settings from before. Restarted now, it won't come back until that's fixed.`n`nOpen Config History, to put an earlier version back? No restarts it anyway.", "Restart Gateway", "YesNoCancel", "Warning")
+        if ($a -eq 'Yes') { [void](Show-ConfigHistory); return }; if ($a -ne 'No') { return }
+    }
     Disable-ActionButtons
     $txtLog.Clear()
     Set-Busy $true
@@ -9908,7 +10622,7 @@ $btnRestartGateway.Add_Click({
   } catch {
     Log "RESTART CLICK ERROR: $($_.Exception.Message)"
     Set-Busy $false; Enable-ActionButtons
-    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = $colorBad
   }
 })
 
@@ -9958,7 +10672,7 @@ function Show-RollbackDialog([string]$CurrentVersionText) {
     $lblFetching = New-Object System.Windows.Forms.Label
     $lblFetching.Location = New-Object System.Drawing.Point(15, 146)
     $lblFetching.Size = New-Object System.Drawing.Size(385, 18)
-    $lblFetching.ForeColor = [System.Drawing.Color]::Gray
+    $lblFetching.ForeColor = $colorDim
     $lblFetching.Font = New-Object System.Drawing.Font("Segoe UI", 8)
     $lblFetching.Text = "loading versions..."
     $dlg.Controls.Add($lblFetching)
@@ -10006,6 +10720,7 @@ function Show-RollbackDialog([string]$CurrentVersionText) {
     }.GetNewClosure())
     $dlg.Add_FormClosed({ $askTimer.Dispose(); if ($ask.Run -and -not $ask.Run.Async.IsCompleted) { try { [void]$ask.Run.PS.BeginStop($null, $null) } catch {} } }.GetNewClosure())
 
+    Set-WindowLook $dlg
     $result = $dlg.ShowDialog()
     if ($result -eq [System.Windows.Forms.DialogResult]::OK -and $cmbTarget.Text.Trim()) {
         return $cmbTarget.Text.Trim()
@@ -10025,7 +10740,7 @@ $btnRollback.Add_Click({
   } catch {
     Log "ROLLBACK CLICK ERROR: $($_.Exception.Message)"
     Set-Busy $false; Enable-ActionButtons
-    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = $colorBad
   }
 })
 
@@ -10085,19 +10800,19 @@ $portalTimer.Add_Tick({
     if ($result -like "__PORTAL__:URL:*") {
         Start-Process $result.Substring("__PORTAL__:URL:".Length)
         $lblStatus.Text = "Portal opened in your browser."
-        $lblStatus.ForeColor = [System.Drawing.Color]::Green
+        $lblStatus.ForeColor = $colorGood
     } elseif ($result -eq "__PORTAL__:TIMEOUT") {
         Log "OPEN PORTAL: dashboard command timed out after 60s"
         $lblStatus.Text = "Portal request timed out -- gateway may be overloaded."
-        $lblStatus.ForeColor = [System.Drawing.Color]::Red
+        $lblStatus.ForeColor = $colorBad
     } else {
         $lblStatus.Text = "Could not get a portal URL -- is the gateway up?"
-        $lblStatus.ForeColor = [System.Drawing.Color]::Red
+        $lblStatus.ForeColor = $colorBad
     }
   } catch {
     Log "OPEN PORTAL ERROR: $($_.Exception.Message)"
     $lblStatus.Text = "Could not open portal -- see log."
-    $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.ForeColor = $colorBad
     $script:portalRun = $null
     $portalTimer.Stop()
     if (-not $script:bgRun) { Set-Busy $false }
@@ -10112,13 +10827,13 @@ $btnOpenPortal.Add_Click({
     # lock, which then keeps the gateway from starting (real incident) -- so don't run it at all.
     if (-not (Test-GatewayPort)) {
         $lblStatus.Text = "Gateway isn't running -- start it with Restart Gateway, then try again."
-        $lblStatus.ForeColor = [System.Drawing.Color]::DarkOrange
+        $lblStatus.ForeColor = $colorWarn
         Log "Open Portal skipped: nothing listening on 18789"
         return
     }
     $btnOpenPortal.Enabled = $false
     $lblStatus.Text = "Opening portal..."
-    $lblStatus.ForeColor = [System.Drawing.Color]::Black
+    $lblStatus.ForeColor = $colorText
     Set-Busy $true $false
     $script:portalStarted = Get-Date
     $script:portalRun = Start-BackgroundScript -ScriptText $portalScriptText -ArgumentList @()
@@ -10126,7 +10841,7 @@ $btnOpenPortal.Add_Click({
   } catch {
     Log "OPEN PORTAL ERROR: $($_.Exception.Message)"
     $lblStatus.Text = "Could not open portal -- see log."
-    $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.ForeColor = $colorBad
     $script:portalRun = $null
     $btnOpenPortal.Enabled = $true
   }
@@ -10134,7 +10849,7 @@ $btnOpenPortal.Add_Click({
 
 $btnClearCache.Add_Click({
   try {
-    $confirm = [System.Windows.Forms.MessageBox]::Show(
+    $confirm = $msgBox.Show(
         "Clear npm's package cache and known-safe OpenClaw leftover files?`n`n- npm cache clean --force`n- old *.bak / migration-backup files under ~\.openclaw`n- old copies of OpenClaw that its own updates left behind (older than a week)`n- the previous OpenClaw version this tool keeps for a quick roll-back (rolling back then downloads it again)`n`nNothing touching live config, sessions, or credentials.",
         "Confirm Clear Cache", "YesNo", "Warning")
     if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
@@ -10149,7 +10864,7 @@ $btnClearCache.Add_Click({
   } catch {
     Log "CLEAR CACHE CLICK ERROR: $($_.Exception.Message)"
     Set-Busy $false; Enable-ActionButtons
-    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = $colorBad
   }
 })
 
@@ -10181,17 +10896,17 @@ $timer.Add_Tick({
             $script:jobChannels = $line.Substring(13)
         } elseif ($line -eq "__RESULT__:OK") {
             $lblStatus.Text = "$verb complete$(if ($script:jobOffline -and $script:jobKind -in 'upgrade', 'rollback') { " (gateway offline for $($script:jobOffline))" })."
-            $lblStatus.ForeColor = [System.Drawing.Color]::Green
+            $lblStatus.ForeColor = $colorGood
         } elseif ($line -eq "__RESULT__:FAIL") {
             $lblStatus.Text = "$verb failed -- see log."
-            $lblStatus.ForeColor = [System.Drawing.Color]::Red
+            $lblStatus.ForeColor = $colorBad
         } elseif ($line -like "__STARTUP__:*") {
             $script:pluginJobStartup = $line.Substring(12)
         } elseif ($line -eq "__PLUGINSTATE__:changed") {
             $script:pluginJobChanged = $true
         } elseif ($line -eq "__RESULT__:TIMEOUT") {
             $lblStatus.Text = "Installed, but gateway health unconfirmed -- see log."
-            $lblStatus.ForeColor = [System.Drawing.Color]::Orange
+            $lblStatus.ForeColor = $colorWarn
         } else {
             Append-Log $line
         }
@@ -10215,7 +10930,7 @@ $timer.Add_Tick({
         Enable-ActionButtons
         if ($lblStatus.Text -like "Upgrading*" -or $lblStatus.Text -like "Installing OpenClaw*" -or $lblStatus.Text -like "Restoring a backup*" -or $lblStatus.Text -like "Updating plugins*" -or $lblStatus.Text -like "Running doctor*" -or $lblStatus.Text -like "Restarting gateway*" -or $lblStatus.Text -like "Rolling back*" -or $lblStatus.Text -like "Clearing cache*" -or $lblStatus.Text -like "Plugin test:*" -or $lblStatus.Text -like "Updating Node.js*") {
             $lblStatus.Text = "Job ended unexpectedly -- see log."
-            $lblStatus.ForeColor = [System.Drawing.Color]::Red
+            $lblStatus.ForeColor = $colorBad
         }
         $newNotes = 0
         if ($script:jobKind -in 'upgrade', 'rollback', 'doctor', 'restore' -and $script:jobResult -in 'OK', 'TIMEOUT') { try { $newNotes = [int](@(Write-DoctorNotes)[-1]) } catch { Log "NOTES ERROR: $($_.Exception.Message)" } }
@@ -10229,7 +10944,7 @@ $timer.Add_Tick({
             Start-VersionCheck
             Complete-OpenClawJob
         }
-        Show-JobFinishedNotice $verb "$($lblStatus.Text)$(if ($newNotes) { " Doctor left $newNotes new note$(if ($newNotes -gt 1) { 's' }) for you: see Upgrade Results." })" ($lblStatus.ForeColor -eq [System.Drawing.Color]::Green)
+        Show-JobFinishedNotice $verb "$($lblStatus.Text)$(if ($newNotes) { " Doctor left $newNotes new note$(if ($newNotes -gt 1) { 's' }) for you: see Upgrade Results." })" ($lblStatus.ForeColor -eq $colorGood)
         if ($script:jobKind -in "node", "install") { try { $script:nodeInfo = $null; Start-NodeCheck } catch {} }
         if ($script:jobKind -eq "install") {
             Start-VersionCheck
@@ -10248,7 +10963,7 @@ $timer.Add_Tick({
     $script:bgRun = $null
     Enable-ActionButtons
     $lblStatus.Text = "Internal error -- see upgrade-gui.log."
-    $lblStatus.ForeColor = [System.Drawing.Color]::Red
+    $lblStatus.ForeColor = $colorBad
   }
 })
 
@@ -10258,6 +10973,7 @@ if ($tooTall -gt 0) {
     foreach ($c in @($form.Controls | Where-Object { $_.Top -gt $txtLog.Top })) { $c.Top -= $tooTall }
     $txtLog.Height -= $tooTall; $form.Height -= $tooTall
 }
+[OCTool.Look]::Mode($script:themeDark, $colorText.ToArgb()); Set-WindowLook $form
 if ($Tray) { $form.Opacity = 0; $form.ShowInTaskbar = $false }
 Log "Form built. Calling Application.Run (window should appear now)"
 [System.Windows.Forms.Application]::Run($form)

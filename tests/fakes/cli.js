@@ -59,6 +59,12 @@ if (a[0] === 'backup' && a[1] === 'create') {
     const f = path.join(to, 'node_modules', '@openclaw', 'discord', 'package.json'), j = JSON.parse(fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, ''));
     j.version = v; j.openclaw.compat.pluginApi = '>=' + v; fs.writeFileSync(f, JSON.stringify(j)); console.log(`Updated discord to ${v}.`);
   }
+} else if (a[0] === 'config' && a[1] === 'validate' && a.includes('--json')) {
+  // Reads the file, as the real one does. This one knows no setting called "typo".
+  const f = process.env.OPENCLAW_CONFIG_PATH || path.join(process.env.USERPROFILE, '.openclaw', 'openclaw.json'); let j, bad = [];
+  try { j = (0, eval)('(' + fs.readFileSync(f, 'utf8').replace(/^\uFEFF/, '') + ')'); if ('typo' in j) bad = [{ path: '<root>', message: 'Unrecognized key: "typo"' }]; } catch (e) { bad = [{ path: '<root>', message: 'JSON5 parse failed: ' + e.message }]; }
+  if (process.env.FAKE_CONFIG === 'busy') process.exit(1);
+  console.log(JSON.stringify(bad.length ? { ok: false, error: { type: 'cli_error', message: 'OpenClaw config is invalid: ' + f }, valid: false, path: f, issues: bad } : { valid: true, path: f, warnings: [] }, null, 2)); process.exit(bad.length ? 1 : 0);
 } else if (a[0] === 'config' && a[1] === 'validate' && process.env.FAKE_CONFIG) {
   console.error(process.env.FAKE_CONFIG); process.exit(1);
 } else if (a[0] === 'doctor') {

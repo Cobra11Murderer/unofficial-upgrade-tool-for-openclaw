@@ -123,6 +123,9 @@ param(
     # Known security holes in the installed OpenClaw, its plugins and Node.js: look them up this often (hours).
     # 0 turns it off.
     [int]$SecurityEveryHours = 24,
+    # Warn once the gateway uses this much memory (GB). -1 = the upgrade tool's setting, or what suits this
+    # PC and the gateway's own limit. 0 = never.
+    [double]$MemoryWarnGB = -1,
     # Just print the before/after comparison for every known upgrade as JSON and exit (used by the
     # upgrade tool's Uptime window). -RunsLog adds the upgrade tool's own run log as a source.
     [switch]$ImpactOnly,
@@ -1282,6 +1285,203 @@ function Update-LogDigest {
     Get-ChildItem $dailyDir -Filter 'openclaw-*.json' | Where-Object { $_.LastWriteTime -lt (Get-Date).AddDays(-180) } | Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
+# --- OpenClaw's settings file: a copy of each version ------------------------------------------------
+# One change of openclaw.json can keep the gateway from starting, and often it's found out days later, at the
+# next restart. The functions up to Update-ConfigHistory are the same as in upgrade-gui.ps1 ($configSrc) -- keep
+# them in step (a test compares them). The log and the alerts only name settings, never what they're set to.
+# Every setting in OpenClaw's settings file, as path -> value, the way OpenClaw reads it: comments, commas
+# after the last entry, names without quotes and single quotes are fine. Throws, with the line, where it's broken.
+$settingToken = New-Object regex '\G(?:\s+|//[^\r\n]*|/\*[\s\S]*?\*/|(?<p>[{}\[\]:,])|(?<s>"(?:\\[\s\S]|[^"\\\r\n])*"|''(?:\\[\s\S]|[^''\\\r\n])*'')|(?<w>[^\s{}\[\]:,"''/]+))', 'Compiled'
+function ConvertTo-SettingList([string]$Text) {
+    $Text = $Text.TrimStart([char]0xFEFF); $all = New-Object System.Collections.Specialized.OrderedDictionary ([StringComparer]::Ordinal)
+    $open = New-Object System.Collections.Generic.Stack[object]; $in = $null; $want = 'value'; $at = 0
+    $fail = { param($What) throw "line $(1 + $Text.Substring(0, [math]::Min($at, $Text.Length)).Split("`n").Count - 1): $What" }
+    $path = { if (-not $in) { '' } elseif ($in.List) { "$($in.Path)[$($in.N)]" } elseif ($in.Path) { "$($in.Path).$($in.Key)" } else { $in.Key } }
+    while ($at -lt $Text.Length) {
+        $m = $settingToken.Match($Text, $at); if (-not $m.Success) { & $fail "can't be read from '$($Text[$at])' on" }
+        $g = $m.Groups; $c = $g['p'].Value; $str = $g['s'].Success; $v = $(if ($str) { $g['s'].Value } else { $g['w'].Value })
+        if (-not $c -and -not $v) { $at += $m.Length; continue }
+        if ($want -eq 'end') { & $fail 'something comes after the end' }
+        if ($c -eq '}' -or $c -eq ']') {
+            if (-not $in -or $in.List -ne ($c -eq ']') -or $want -eq 'colon' -or ($want -eq 'value' -and -not $in.List)) { & $fail "'$c' where something else belongs" }
+            if ($in.List -and $want -eq 'next') { $in.N++ }
+            if ($in.List) { $all["$($in.Path)[]"] = "$($in.N)" } elseif ($in.Empty -and $in.Path) { $all[$in.Path] = '{}' }
+            [void]$open.Pop(); $in = $(if ($open.Count) { $open.Peek() }); $want = $(if ($in) { 'next' } else { 'end' })
+        } elseif ($want -eq 'next') {
+            if ($c -ne ',') { & $fail 'a comma is missing before this' }
+            if ($in.List) { $in.N++; $want = 'value' } else { $want = 'key' }
+        } elseif ($want -eq 'key') {
+            if ($c) { & $fail "'$c' where a name belongs" }
+            $in.Key = $(if ($str) { $v.Substring(1, $v.Length - 2) } else { $v }); $in.Empty = $false; $want = 'colon'
+        } elseif ($want -eq 'colon') {
+            if ($c -ne ':') { & $fail "a colon is missing after '$($in.Key)'" }; $want = 'value'
+        } elseif ($c -eq '{' -or $c -eq '[') {
+            $in = [pscustomobject]@{ Path = (& $path); List = ($c -eq '['); N = 0; Key = ''; Empty = $true }; $open.Push($in); $want = $(if ($c -eq '[') { 'value' } else { 'key' })
+        } elseif ($c) { & $fail "'$c' where a value belongs" }
+        else {
+            if (-not $in) { & $fail 'no settings in it' }
+            if ($str) { $v = '"' + $v.Substring(1, $v.Length - 2) + '"' } elseif ($v -cnotmatch '^([+-]?(0x[\da-fA-F]+|(\d+\.?\d*|\.\d+)([eE][+-]?\d+)?|Infinity|NaN)|true|false|null)$') { & $fail "'$($v.Substring(0, [math]::Min(20, $v.Length)))' isn't a value" }
+            $all[(& $path)] = $v; $want = 'next'
+        }
+        $at += $m.Length
+    }
+    if ($want -ne 'end') { & $fail $(if ($in) { "the end is missing ('$(if ($in.List) { ']' } else { '}' })')" } else { 'the file is empty' }) }
+    , $all
+}
+# What's different in $New: one entry per setting, or per group of them that came or went as a whole. Values
+# are private: only switches, plain numbers and a few harmless words come along, for this tool's window.
+$settingShow = '(?i)(^|\.)(primary|mode|bind|policy|dmPolicy|groupPolicy|level|consoleLevel|consoleStyle|channel|thinkingDefault|scope|dmScope|transport|backend|engine|streaming)$'
+function Compare-SettingList($Old, $New) {
+    $above = { param($List) $s = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal); foreach ($k in $List.Keys) { for ($i = $k.IndexOfAny('.['); $i -gt 0; $i = $k.IndexOfAny('.[', $i + 1)) { [void]$s.Add($k.Substring(0, $i)) }; [void]$s.Add($k) }; , $s }
+    $inOld = & $above $Old; $inNew = & $above $New; $seen = @{}; $names = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::Ordinal)
+    foreach ($side in 'changed', 'removed') {
+        $from = $(if ($side -eq 'changed') { $New } else { $Old }); $to = $(if ($side -eq 'changed') { $Old } else { $New }); $there = $(if ($side -eq 'changed') { $inOld } else { $inNew })
+        foreach ($k in $from.Keys) {
+            if ($k -match '^(meta|wizard)([.\[]|$)' -or ($to.Contains($k) -and $to[$k] -ceq $from[$k])) { continue }
+            $kind = 'changed'; $n = $k
+            # A list that got longer or shorter is one change, and so is any change of a list of plain values.
+            for ($i = $k.IndexOf('['); $i -gt 0; $i = $k.IndexOf('[', $i + 1)) { $l = $k.Substring(0, $i) + '[]'; if ("$($Old[$l])" -ne "$($New[$l])") { $n = $k.Substring(0, $i); break } }
+            if ($n -eq $k) { $n = $n -replace '\[\d*\]$', '' }
+            # An empty group that got its first setting, or lost its last one: that setting says it all.
+            if ($from[$k] -eq '{}' -and $there.Contains($k)) { continue }
+            for ($i = $n.IndexOf('.'); $true; $i = $n.IndexOf('.', $i + 1)) { $p = $(if ($i -lt 0) { $n } else { $n.Substring(0, $i) }); if (-not $there.Contains($p)) { $n = $p; $kind = $(if ($side -eq 'changed') { 'added' } else { 'removed' }); break }; if ($i -lt 0) { break } }
+            if (-not $names.Add($n)) { continue }
+            $w = @(foreach ($x in $Old[$k], $New[$k]) { $x = "$x"; if ($n -ne $k -or $k -match '(?i)token|secret|passw|key|pin$|code$|auth') { '' } elseif ($x -match '^(true|false|-?\d{1,6}(\.\d+)?)$') { $x } elseif ($k -match $settingShow -and $x -match '^"[\w./: -]{1,60}"$') { $x.Trim('"') } else { '' } })
+            [pscustomobject]@{ Name = $n; Kind = $kind; Old = $w[0]; New = $w[1] }
+        }
+    }
+}
+# The names for a log line or an alert: few, short, and without anything that could be a phone number or an address.
+function Format-SettingNames($Changes, [int]$Max = 3) {
+    $n = @($Changes | ForEach-Object { ($_.Name -replace '\+?\d{6,}', '#' -replace '[^\s."\[\]]+@[^\s"\[\]]+', '#') } | Select-Object -Unique); if (-not $n) { return '' }
+    $s = @($n | Select-Object -First $Max | ForEach-Object { $(if ($_.Length -gt 70) { $_.Substring(0, 67) + '...' } else { $_ }) }) -join ', '
+    if ($n.Count -gt $Max) { "$s and $($n.Count - $Max) more" } else { $s }
+}
+function Get-OpenClawConfigPath {
+    if ($env:OPENCLAW_CONFIG_PATH) { return $env:OPENCLAW_CONFIG_PATH -replace '^~(?=[\\/])', $env:USERPROFILE.Replace('$', '$$') }
+    if ($env:OPENCLAW_STATE_DIR) { return "$($env:OPENCLAW_STATE_DIR -replace '^~(?=[\\/])', $env:USERPROFILE.Replace('$', '$$'))\openclaw.json" }
+    "$env:USERPROFILE\.openclaw\openclaw.json"
+}
+function Read-SharedBytes([string]$Path) { $s = [IO.File]::Open($Path, 'Open', 'Read', 'ReadWrite, Delete'); try { $m = New-Object IO.MemoryStream; $s.CopyTo($m); , $m.ToArray() } finally { $s.Dispose() } }
+function Get-BytesHash([byte[]]$Bytes) { [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash($Bytes)).Replace('-', '') }
+# The copies hold the same keys as the original: next to it, and for nobody who can't read that one.
+$configCopyName = '^\d{4}-\d\d-\d\d_\d{6}_(first|openclaw|edit|back)\.json$'
+function Save-ConfigCopy([byte[]]$Bytes, [datetime]$At, [string]$By, [int]$Keep = 60) {
+    $dir = "$env:USERPROFILE\.openclaw\config-history"; New-Item -ItemType Directory -Force -Path $dir | Out-Null
+    while (@(Get-ChildItem -LiteralPath $dir -Filter "$($At.ToString('yyyy-MM-dd_HHmmss'))_*.json").Count) { $At = $At.AddSeconds(1) }
+    $to = "$dir\$($At.ToString('yyyy-MM-dd_HHmmss'))_$By.json"; [IO.File]::WriteAllBytes($to, [byte[]]@())
+    try { $acl = Get-Acl -LiteralPath (Get-OpenClawConfigPath) -ErrorAction Stop; if ($acl.AreAccessRulesProtected) { $own = New-Object Security.AccessControl.FileSecurity; $own.SetSecurityDescriptorSddlForm($acl.GetSecurityDescriptorSddlForm('Access'), 'Access'); Set-Acl -LiteralPath $to -AclObject $own -ErrorAction Stop } } catch {}
+    [IO.File]::WriteAllBytes($to, $Bytes); [IO.File]::SetLastWriteTime($to, $At)
+    @(Get-ChildItem -LiteralPath $dir -File | Where-Object { $_.Name -match $configCopyName } | Sort-Object Name -Descending | Select-Object -Skip $Keep) | Remove-Item -Force -ErrorAction SilentlyContinue
+    $to
+}
+# What OpenClaw itself says about a settings file. Known = $false: it couldn't say this time.
+function Test-OpenClawConfig([string]$Path, [int]$MaxSec = 60) {
+    $psi = New-Object System.Diagnostics.ProcessStartInfo 'cmd.exe', '/d /c openclaw config validate --json 2>nul'
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true; $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+    if ($Path -ne (Get-OpenClawConfigPath)) { $psi.EnvironmentVariables['OPENCLAW_CONFIG_PATH'] = $Path }
+    $j = $null
+    try {
+        $p = [System.Diagnostics.Process]::Start($psi); $out = $p.StandardOutput.ReadToEndAsync()
+        if ($out.Wait($MaxSec * 1000)) { $j = $out.Result.Substring($out.Result.IndexOf('{')) | ConvertFrom-Json } else { & taskkill.exe /T /F /PID $p.Id 2>$null | Out-Null }
+    } catch {}
+    $why = @(foreach ($i in @($j.issues | Where-Object { $_ })) { $w = "$($i.path)" -replace '^<root>$', ''; "$(if ($w) { "${w}: " })$($i.message)" -replace '\+?\d{6,}', '#' -replace '[\w.:~+/=-]{40,}', '(...)' })
+    [pscustomobject]@{ Known = [bool]($j -and ($j.valid -eq $true -or $why)); Valid = $j.valid -eq $true; Why = $why }
+}
+function Update-ConfigHistory([datetime]$Now) {
+    $path = Get-OpenClawConfigPath; $f = Get-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue; $had = "$($state.configHash)"
+    if (-not $f) {
+        if ($had -and "$($state.configBroken)" -ne "it's gone") { Write-Log "CONFIG: openclaw.json is gone."; Set-StateValue 'configBroken' "it's gone"; Set-StateValue 'configChangedAt' $Now.ToString('o'); Set-StateValue 'configStamp' ''; Set-StateValue 'configTold' $false }
+        return
+    }
+    $stamp = "$($f.LastWriteTimeUtc.Ticks)/$($f.Length)"; $was = "$($state.configBroken)"
+    $again = $was -and (-not $state.configCheckedAt -or ($Now - [datetime]$state.configCheckedAt).TotalMinutes -ge 60)
+    if (($stamp -eq "$($state.configStamp)" -and -not $again) -or [math]::Abs(($Now - $f.LastWriteTime).TotalSeconds) -lt 3) { return }   # still being written: next time
+    $b = Read-SharedBytes $path; $hash = Get-BytesHash $b; $bak = ''; try { $bak = Get-BytesHash (Read-SharedBytes "$path.bak") } catch {}
+    $new = $null; $bad = ''; try { $new = ConvertTo-SettingList ([Text.Encoding]::UTF8.GetString($b)) } catch { $bad = $_.Exception.Message }
+    $by = $(if ($had -and $bak -and $bak -ne "$($state.configBak)") { 'openclaw' } else { 'edit' })   # OpenClaw keeps the one from before as .bak whenever it writes
+    if ($hash -ne $had) {
+        $all = @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.openclaw\config-history" -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $configCopyName } | Sort-Object Name -Descending)
+        $last = $all[0]; $same = $last -and (Get-BytesHash (Read-SharedBytes $last.FullName)) -eq $hash
+        if ($same -and $last.Name -like '*_back.json') { $by = 'back'; $last = $all[1]; $same = $false }
+        $when = $(if ($last -and $f.LastWriteTime -le $last.LastWriteTime) { $Now } else { $f.LastWriteTime })   # an old file, copied here, keeps its old date
+        if (-not $all) { $null = Save-ConfigCopy $b $when 'first' }
+        elseif ($last -and -not $same) {
+            $old = $null; try { $old = ConvertTo-SettingList ([Text.Encoding]::UTF8.GetString((Read-SharedBytes $last.FullName))) } catch {}
+            $names = $(if ($old -and $new) { Format-SettingNames (Compare-SettingList $old $new) } else { '' })
+            if ($names -or $bad -or -not $old) {   # not only OpenClaw's own bookkeeping in it
+                if ($by -ne 'back') { $null = Save-ConfigCopy $b $when $by }
+                Write-Log "CONFIG: openclaw.json was changed at $($when.ToString('MMM d, HH:mm')) ($(@{ openclaw = 'by OpenClaw itself'; edit = 'by hand or by another program'; back = 'an earlier version, put back' }[$by]))$(if ($names) { ": $names" })."
+                Set-StateValue 'configChangedAt' $when.ToString('o'); Set-StateValue 'configChange' $names
+            }
+        }
+    }
+    # Its own changes OpenClaw checks before it saves them.
+    if ($bad -or $was -or ($had -and $hash -ne $had -and $by -ne 'openclaw')) {
+        $t = Test-OpenClawConfig $path
+        if ($t.Known) { $bad = $(if ($t.Valid) { '' } else { "$($t.Why[0])$(if ($t.Why.Count -gt 1) { " (and $($t.Why.Count - 1) more)" })" }) } elseif (-not $bad -and $was -and $hash -eq $had) { $bad = $was }
+        Set-StateValue 'configCheckedAt' $Now.ToString('o')
+        if ($bad -and $bad -ne $was) { Write-Log "CONFIG: OpenClaw can't use openclaw.json as it is: $bad"; Set-StateValue 'configTold' $false } elseif ($was -and -not $bad) { Write-Log 'CONFIG: openclaw.json is fine again.' }
+    }
+    foreach ($v in @('configBroken', $bad), @('configHash', $hash), @('configBak', $bak), @('configStamp', $stamp)) { Set-StateValue $v[0] $v[1] }
+}
+# The running gateway goes on with the settings from before, so nobody notices, until the next restart.
+function Send-ConfigWarning([datetime]$Now) {
+    if (-not "$($state.configBroken)" -or $state.configTold -eq $true) { return }
+    $at = $null; try { $at = [datetime]$state.configChangedAt } catch {}; if ($at -and ($Now - $at).TotalMinutes -lt 2) { return }   # someone may be at it right now
+    $m = "$(if ($at) { "openclaw.json was changed on $($at.ToString('MMM d, h:mm tt')), and OpenClaw can't use it like this" } else { "OpenClaw can't use openclaw.json as it is" }): $($state.configBroken). The gateway goes on with the settings from before, but it won't start again with these. Config History in the upgrade tool can put an earlier version back."
+    Write-Log "CONFIG: $m"; Send-Toast "OpenClaw's settings have a mistake" $m; Send-Alert 'down' "OpenClaw's settings have a mistake" $m; Set-StateValue 'configTold' $true
+}
+# What an outage may have to do with: a change of the settings shortly before, or a full memory.
+function Add-DownHints($Cause, [datetime]$Since) {
+    $at = $null; try { $at = [datetime]$state.configChangedAt } catch {}; $when = $(if ($at) { "openclaw.json was changed at $($at.ToString($(if ($at.Date -eq $Since.Date) { 'HH:mm' } else { 'MMM d, HH:mm' })))" })
+    if ("$($state.configBroken)" -and $Cause.Code -in 'not-running', 'launching', 'starting', 'stale-lock') {
+        $Cause.Code = 'config'; $Cause.Text = "OpenClaw can't start with its settings: $($state.configBroken).$(if ($when) { " $when." })"; $Cause.Hint = 'Config History in the upgrade tool can put an earlier version back.'
+    } elseif ($at -and $at -gt $Since.AddMinutes(-30) -and $at -le (Get-Date)) {
+        $Cause.Text += " $when$(if ($state.configChange) { " ($($state.configChange))" })."; $Cause.Hint = "$($Cause.Hint) If that's behind it, Config History in the upgrade tool can put the earlier version back.".Trim()
+    }
+    try { if ($Cause.Code -eq 'not-running' -and $state.memoryTold -eq $true -and ($Since - [datetime]$state.memoryAt).TotalMinutes -lt 15) { $Cause.Text += " It used $(Format-MemoryGB ([double]$state.memoryMB)) of memory shortly before, so it may have run out." } } catch {}
+    $Cause
+}
+
+# --- The gateway's memory --------------------------------------------------------------------------
+# One line per run: what the gateway has asked Windows for (private) and what's really in memory (working).
+$memoryFile = "$logDir\gateway-memory.csv"
+function Format-MemoryGB([double]$MB) { if ($MB -lt 1000) { "{0:N0} MB" -f $MB } else { "{0:N1} GB" -f ($MB / 1024) } }
+# When to warn: at three quarters of what Node.js lets the gateway use, or 40% of this PC's memory.
+function Get-MemoryLimit([double]$TotalGB, [double]$HeapMB) {
+    if ($MemoryWarnGB -ge 0) { return $MemoryWarnGB }
+    try { $c = Get-Content -LiteralPath $prefsFile -Raw -ErrorAction Stop | ConvertFrom-Json; if ($null -ne $c.memoryWarnGB) { return [math]::Max(0, [double]$c.memoryWarnGB) } } catch {}
+    $heap = $(if ($HeapMB -gt 0) { $HeapMB / 1024 } else { [math]::Min(4, $TotalGB / 4) })
+    [math]::Round([math]::Max(1, [math]::Min(0.75 * $heap, 0.4 * $TotalGB)), 1)
+}
+# MB a day that one gateway grew by, from its own lines without its first hour; $null if that's too early to say.
+function Get-MemoryGrowth([string[]]$Lines, [string]$Of) {
+    $c = [Globalization.CultureInfo]::InvariantCulture
+    $r = @(foreach ($l in $Lines) { $x = $l.Split(','); if ($x.Count -ge 5 -and "$($x[1]),$($x[2])" -eq $Of) { $t = [datetime]::ParseExact($x[0], 'yyyy-MM-ddTHH:mm', $c); if (($t - [datetime]::ParseExact($x[2], 'yyyy-MM-ddTHH:mm:ss', $c)).TotalMinutes -ge 60) { [pscustomobject]@{ T = $t; MB = [double]$x[3] } } } })
+    if ($r.Count -lt 24 -or ($r[-1].T - $r[0].T).TotalHours -lt 12) { return $null }
+    $q = [math]::Floor($r.Count / 4); $mid = { param($p) $s = @($p | Sort-Object MB); $s[[math]::Floor(($s.Count - 1) / 2)].MB }
+    $days = ($r[-1 - [math]::Floor($q / 2)].T - $r[[math]::Floor($q / 2)].T).TotalDays
+    ((& $mid $r[(-$q)..-1]) - (& $mid $r[0..($q - 1)])) / $days
+}
+function Update-GatewayMemory($P, [datetime]$Now) {
+    $born = [datetime]::FromFileTimeUtc($P.Started).ToLocalTime().ToString('yyyy-MM-ddTHH:mm:ss'); $of = "$($P.Id),$born"; $mb = $P.Private / 1MB
+    if (-not (Test-Path -LiteralPath $memoryFile)) { Set-Content -LiteralPath $memoryFile -Value 'time,pid,started,privateMB,workingMB' -Encoding ASCII }
+    Add-Content -LiteralPath $memoryFile -Value ("{0},{1},{2:F0},{3:F0}" -f $Now.ToString('yyyy-MM-ddTHH:mm'), $of, $mb, ($P.Working / 1MB)) -Encoding ASCII
+    if ((Get-Item -LiteralPath $memoryFile).Length -gt 2MB) { $all = [IO.File]::ReadAllLines($memoryFile); [IO.File]::WriteAllLines($memoryFile, [string[]](@($all[0]) + @($all | Select-Object -Last 26000))) }
+    if ("$($state.memoryOf)" -ne $of) {
+        $heap = 0; try { if ("$((Get-CimInstance Win32_Process -Filter "ProcessId=$($P.Id)" -OperationTimeoutSec 20 -ErrorAction Stop).CommandLine)" -match '--max[-_]old[-_]space[-_]size[= ](\d+)') { $heap = [int]$Matches[1] } } catch {}
+        Set-StateValue 'memoryOf' $of; Set-StateValue 'memoryHeapMB' $heap; Set-StateValue 'memoryTold' $false
+    }
+    $limit = Get-MemoryLimit ([OCWatch.Native]::MemoryGB()[1]) ([double]$state.memoryHeapMB)
+    Set-StateValue 'memoryMB' ([math]::Round($mb)); Set-StateValue 'memoryAt' $Now.ToString('o'); Set-StateValue 'memoryLimitGB' $limit
+    if ($limit -gt 0 -and $mb -ge 1024 * $limit -and $state.memoryTold -ne $true) {
+        $grow = $null; try { $grow = Get-MemoryGrowth ([IO.File]::ReadAllLines($memoryFile)) $of } catch {}; $h = ($Now - [datetime]::FromFileTimeUtc($P.Started).ToLocalTime()).TotalHours
+        $m = "It uses $(Format-MemoryGB $mb) of memory after running for $(if ($h -lt 48) { "{0:N0} hours" -f $h } else { "{0:N0} days" -f ($h / 24) })$(if ($grow -ge 50) { ", and it has grown by about $(Format-MemoryGB $grow) a day" }). Restarting the gateway gives it back. Left alone, a gateway that runs out of memory stops by itself."
+        Write-Log "MEMORY: $m"; Send-Toast 'The OpenClaw gateway uses a lot of memory' $m; Send-Alert 'disk' 'The OpenClaw gateway uses a lot of memory' $m; Set-StateValue 'memoryTold' $true
+    }
+}
+
 # --- What froze it, and the gateway's speed --------------------------------------------------------
 # On 2026-12-22 the gateway was frozen for up to 35 minutes an hour all evening. OpenClaw's log had it
 # wanting the CPU all the time and getting 0.3% of one core. Two things are behind that, measured here:
@@ -1298,7 +1498,7 @@ function Update-LogDigest {
 $nativeSrc = @'
 using System; using System.Collections.Generic; using System.Runtime.InteropServices;
 namespace OCWatch {
-  public class P { public long Id; public string Name; public double Cpu; public long Started; public uint HardFaults; public int BasePriority; public long Parent; public int Session; }
+  public class P { public long Id; public string Name; public double Cpu; public long Started; public uint HardFaults; public int BasePriority; public long Parent; public int Session; public long Private; public long Working; }
   public static class Native {
     [DllImport("ntdll.dll")] static extern int NtQuerySystemInformation(int c, IntPtr b, int l, out int r);
     [DllImport("ntdll.dll")] static extern int NtQueryInformationProcess(IntPtr h, int c, ref uint v, int l, IntPtr r);
@@ -1333,7 +1533,7 @@ namespace OCWatch {
             x.Cpu = (Marshal.ReadInt64(e, 40) + Marshal.ReadInt64(e, 48)) / 1e7;
             int n = (ushort)Marshal.ReadInt16(e, 56); IntPtr s = Marshal.ReadIntPtr(e, 64);
             x.Name = s == IntPtr.Zero ? "Idle" : Marshal.PtrToStringUni(s, n / 2);
-            x.BasePriority = Marshal.ReadInt32(e, 72); x.Id = Marshal.ReadInt64(e, 80); x.Parent = Marshal.ReadInt64(e, 88); x.Session = Marshal.ReadInt32(e, 100);
+            x.BasePriority = Marshal.ReadInt32(e, 72); x.Id = Marshal.ReadInt64(e, 80); x.Parent = Marshal.ReadInt64(e, 88); x.Session = Marshal.ReadInt32(e, 100); x.Working = Marshal.ReadInt64(e, 144); x.Private = Marshal.ReadInt64(e, 200);
             list.Add(x);
             int next = Marshal.ReadInt32(e, 0); if (next == 0) return list; p += next;
           }
@@ -2079,6 +2279,9 @@ try {
     }
 } catch { Write-Log "disk space check failed: $($_.Exception.Message)" }
 
+# What changed in OpenClaw's settings: it can be why the gateway is down.
+try { Update-ConfigHistory $now; if ($up) { Send-ConfigWarning $now } } catch { Write-Log "settings check failed: $($_.Exception.Message)" }
+
 # CPU used by the gateway and everything else since the last run, to explain a freeze with, and to compare
 # upgrades fairly. Also while the gateway is down or starting.
 $load = $null; $gwPid = Get-GatewayPid
@@ -2089,6 +2292,7 @@ try {
         $ct = [OCWatch.Native]::CoreTimes()
         $load = Compare-CpuSnapshot (Read-CpuSnapshot) $procs $at $gwPid ([Environment]::ProcessorCount) $ct
         Save-CpuSnapshot $procs $at $ct
+        $gw = @($procs | Where-Object { $gwPid -and $_.Id -eq $gwPid })[0]; if ($gw) { try { Update-GatewayMemory $gw $now } catch { Write-Log "memory check failed: $($_.Exception.Message)" } }
         if ($load) { Add-LoadHistory ($load.Busy - $(if ($load.Gateway) { 100 * $load.Gateway.Cpu / ($load.Sec * [Environment]::ProcessorCount) } else { 0 })) $now }
         # One that was switched just now ran without it until now.
         if ($load -and $load.Gateway) { $sp = [OCWatch.Native]::GetSpeed($gwPid); $load.Gateway | Add-Member -NotePropertyName FullSpeed -NotePropertyValue ($sp -and $sp[3] -eq 1 -and "$($state.speedBefore)" -eq "$gwPid") -Force; Set-StateValue 'speedBefore' $(if ($sp -and $sp[3] -eq 1) { "$gwPid" } else { '' }) }
@@ -2206,6 +2410,8 @@ if ($up) {
                 if ([int]$state.heavyRuns * 5 -eq $preempt) { Write-Log ("PREEMPT skipped: struggling {0} min, but the last pre-emptive restart was at {1:HH:mm}." -f ([int]$state.heavyRuns * 5), $lastPre) }
             } elseif ($h.State -ne 'gateway' -or $aliveMin -lt 45) {
                 Write-Log ("PREEMPT skipped: struggling {0} min, but the gateway {1}." -f ([int]$state.heavyRuns * 5), $(if ($h.State -ne 'gateway') { "lock isn't held by a gateway ($($h.State))" } else { "started only {0:N0} min ago" -f $aliveMin }))
+            } elseif ("$($state.configBroken)") {
+                if ([int]$state.heavyRuns * 5 -eq $preempt) { Write-Log "PREEMPT skipped: it couldn't start again with openclaw.json as it is ($($state.configBroken))." }
             } else {
                 $snap = New-GatewaySnapshot "before pre-emptive restart of struggling gateway PID $($h.Pid)" $true
                 $null = & taskkill.exe /T /F /PID $h.TopPid 2>&1
@@ -2364,7 +2570,7 @@ if ($up) {
     Write-Log ("DOWN: gateway unreachable at {0}, down for {1:N1} min. Lock: {2}" -f $gatewayUrl, $downMin, $holder)
     # Why it's down, in plain words: logged when it changes, and put in the alerts.
     $cause = $null
-    try { $cause = Get-DownCause $lh } catch { Write-Log "cause check failed: $($_.Exception.Message)" }
+    try { $cause = Get-DownCause $lh; try { $cause = Add-DownHints $cause $downSince } catch { Write-Log "cause check failed: $($_.Exception.Message)" } } catch { Write-Log "cause check failed: $($_.Exception.Message)" }
     if ($firstFailure) { foreach ($k in 'downCause', 'downCauseCode', 'autoFixed') { Set-StateValue $k $null } }
     if ($cause) {
         $prevCode = if ($state.PSObject.Properties['downCauseCode']) { "$($state.downCauseCode)" } else { '' }

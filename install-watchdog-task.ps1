@@ -21,7 +21,9 @@ try {
     # 3 days; the watchdog itself ends what's left of a hung run (see its mutex).
     # Runs on battery too: Task Scheduler's default skips (and stops) tasks on battery, which on a
     # laptop means no watchdog whenever it's unplugged.
-    $settings = New-ScheduledTaskSettingsSet -Hidden -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
+    # Normal priority (5): with Task Scheduler's own below-normal 7, starting PowerShell alone took minutes on a busy
+    # PC. Side by side on 2026-12-28, with the slow cores full: running after 7 s with 5, not after 60 s with 7.
+    $settings = New-ScheduledTaskSettingsSet -Priority 5 -Hidden -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
         -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
 
     Register-ScheduledTask -TaskName "OpenClaw Gateway Watchdog" `

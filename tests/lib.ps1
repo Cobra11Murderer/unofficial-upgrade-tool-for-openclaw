@@ -135,6 +135,7 @@ function Invoke-Watchdog([int]$Port, [string]$Task = 'OCUT no such task', [strin
     if ($More -notmatch 'ChannelEveryMin') { $a += ' -ChannelEveryMin 0' }
     if ($More -notmatch 'JobEveryMin') { $a += ' -JobEveryMin 0' }
     if ($More -notmatch 'SecurityEveryHours') { $a += ' -SecurityEveryHours 0' }
+    if ($More -notmatch 'MemoryWarnGB') { $a += ' -MemoryWarnGB 0' }
     $x = Start-Process $ThisHost -ArgumentList $a -PassThru -WindowStyle Hidden; if (-not $x.WaitForExit(180000)) { Stop-Process -Id $x.Id -Force; throw 'the watchdog run hung' }
     [pscustomobject]@{ Log = (@(Get-Content -LiteralPath $script:wdLog | Select-Object -Skip $l) -join "`n"); Posts = (@(Get-Content -LiteralPath $script:posts -ErrorAction SilentlyContinue | Select-Object -Skip $p) -join "`n") }
 }
@@ -208,7 +209,8 @@ function Complete-Tests {
     if ($script:regKey) { Remove-Item -LiteralPath "HKCU:\$script:regKey" -Recurse -Force -ErrorAction SilentlyContinue }
     if ($env:FAKE_GATEWAY_PID -and (Test-Path -LiteralPath $env:FAKE_GATEWAY_PID)) { Stop-FakeGateway }
     foreach ($p in @($script:procs)) { try { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } } catch {} }
-    foreach ($n in $script:tasks) { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue }
+    # On a busy PC, Windows doesn't always remove one the first time.
+    foreach ($n in $script:tasks) { for ($i = 0; $i -lt 5; $i++) { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue; if (-not (Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 } }
     # A stand-in gateway that was only just starting has no known process number yet; left alone, it
     # keeps its port and the same test under the next PowerShell fails. Its command line names our folder.
     if ($script:tasks) {

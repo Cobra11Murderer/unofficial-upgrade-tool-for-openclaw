@@ -45,7 +45,13 @@ Invoke-Tests {
     $x = @(& $row 'blocked'); Check 'a file of its own that Windows blocked, and no others' ($x.Count -eq 1 -and $x[0].Finding -like '*vec0.dll.' -and $x[0].Detail -notmatch 'b\.dll') "$(& $show) $($x.Finding)"
     $env:FAKE_CONFIG = 'gateway.port: expected a number'; $script:blocked = @(); Unregister-ScheduledTask -TaskName "$task (gone)" -Confirm:$false; & $start $NodeExe; $rows = @(& $diag)
     Check 'real faults in the settings are still shown as such' (@(& $row 'config')[0].Status -eq 'FAIL' -and @(& $row 'config')[0].Detail -match 'expected a number') (& $show)
+    Check 'a mistake in the settings leads to Config History' (@(& $row 'config')[0].Fix -eq 'ui-config') "$(@(& $row 'config')[0].Fix)"
     Check 'and none of the others without a reason' (-not (@(& $row 'gwnode') + @(& $row 'gwleft') + @(& $row 'blocked') + @(& $row 'managed'))) (& $show); $env:FAKE_CONFIG = ''
+
+    $sf = "$h\.openclaw\watchdog-state.json"; $sWas = $(if (Test-Path $sf) { [IO.File]::ReadAllText($sf) }); Save-Json @{ configChangedAt = (Get-Date).AddDays(-2).ToString('o'); configChange = 'gateway.port'; memoryAt = (Get-Date).AddMinutes(-4).ToString('o'); memoryMB = 3072; memoryLimitGB = 2.5 } $sf; $rows = @(& $diag); $c = @(& $row 'config')[0]; $m = @(& $row 'memory')[0]
+    Check 'settings that are fine: when they changed last, and what' ($c.Status -eq 'OK' -and $c.Finding -like '*last changed*' -and $c.Detail -match ': gateway\.port\.') "$($c.Status) $($c.Finding) $($c.Detail)"
+    Check 'a gateway that uses more memory than it should' ($m.Status -eq 'WARN' -and $m.Finding -eq 'The gateway uses 3.0 GB' -and $m.Detail -match '2\.5 GB' -and $m.Fix -eq 'ui-memory') "$($m.Status) $($m.Finding) $($m.Detail)"
+    if ($null -ne $sWas) { [IO.File]::WriteAllText($sf, $sWas) } else { Remove-Item $sf }
 
     # OpenClaw's own updater has taken over: npm doesn't reach the gateway any more (openclaw #213334, #212874).
     Check 'an ordinary npm installation is one' (-not (Get-ManagedRelease))

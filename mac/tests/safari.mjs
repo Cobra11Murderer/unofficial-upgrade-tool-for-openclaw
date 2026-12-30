@@ -2,26 +2,35 @@
 // upgrade work with clicks? Needs a Mac with "safaridriver --enable". Pictures go to the folder given.
 //   node mac/tests/safari.mjs dist
 import assert from 'node:assert/strict';
-import { execFileSync, spawn } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import path from 'node:path';
+import { ink } from './picture.mjs';
 
 const to = path.resolve(process.argv[2] ?? '.'), env = { ...process.env }, wait = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(to, { recursive: true });
 const { setup } = await import('./setup.mjs'), t = await setup({ slow: 60, backup: 'fails once' });
 Object.assign(t.limits, { steadyMs: 2000, start: 60000, settle: 60000, answer: 60000, pollMs: 300 });
 const w = await (await import('../lib/server.mjs')).serve({ idleMs: 600000 });
+// Another site ("localhost" is one to the browser), which shows whether Safari draws anything at all here: on some of
+// GitHub's virtual Macs every page stays empty in pictures.
+const plain = http.createServer((q, a) => { a.writeHead(200, { 'Content-Type': 'text/html' }); a.end('<!doctype html><title>x</title><body style="background:#fafafc"><h1>A simple page</h1><p style="background:#27796c;padding:40px">Text</p>'); });
+await new Promise(r => plain.listen(0, r));
 const driver = spawn('safaridriver', ['-p', '4455'], { env, stdio: 'inherit' });
 async function call(method, where, body) {
   const r = await fetch(`http://127.0.0.1:4455${where}`, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }), v = (await r.json()).value;
   if (!r.ok) throw new Error(`${where}: ${v?.error}: ${v?.message}`);
   return v;
 }
-let session = '', failed;
+let session = '', failed, draws = false;
 const run = script => call('POST', `${session}/execute/sync`, { script, args: [] });
 const picture = async name => {
-  fs.writeFileSync(path.join(to, `safari-${name}.png`), Buffer.from(await call('GET', `${session}/screenshot`), 'base64'));
-  try { execFileSync('screencapture', ['-x', path.join(to, `safari-${name}-screen.png`)], { env }); } catch {}
+  await wait(700);
+  const p = Buffer.from(await call('GET', `${session}/screenshot`), 'base64'), points = ink(p);
+  fs.writeFileSync(path.join(to, `safari-${name}.png`), p); console.log(`Picture "${name}": ${points} dark points`);
+  if (draws) assert.ok(points > 1500, `Safari shows next to nothing: ${name}`);
+  return points;
 };
 const click = async css => { const e = await call('POST', `${session}/element`, { using: 'css selector', value: css }); await call('POST', `${session}/element/${Object.values(e)[0]}/click`, {}); };
 const until = async (script, what) => { for (let i = 0; i < 150; i++) { const v = await run(script); if (v) return v; await wait(200); } throw new Error(`waited in vain for ${what}`); };
@@ -35,6 +44,8 @@ try {
   const s = await call('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } }); session = `/session/${s.sessionId}`;
   console.log('Safari', s.capabilities.browserVersion);
   await call('POST', `${session}/window/rect`, { width: 900, height: 800 });
+  await call('POST', `${session}/url`, { url: `http://localhost:${plain.address().port}/` });
+  draws = await picture('0-simple-page') > 1500; if (!draws) console.log("::notice::Safari draws no page at all on this Mac, so the pictures prove nothing here.");
   await call('POST', `${session}/url`, { url: w.url });
   await until("return !document.querySelector('#upgrade').disabled", 'the status');
   assert.equal(await run('return location.pathname + location.search'), '/', 'the key is gone from the address');
@@ -47,4 +58,4 @@ try {
   console.log('The window works in Safari.');
 } catch (e) { failed = e; console.error(e); }
 if (session) await call('DELETE', session).catch(() => {});
-driver.kill(); w.close(); await t.end(); process.exit(failed ? 1 : 0);
+driver.kill(); plain.close(); w.close(); await t.end(); process.exit(failed ? 1 : 0);

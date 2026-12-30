@@ -124,10 +124,11 @@ jobs:
   mac:
     # The version for macOS (mac/), on a real Mac: its tests, then the app with a real OpenClaw whose gateway is a real
     # launchd service. A job of its own, so that trouble with GitHub's Macs doesn't hold up the Windows installer.
+    # The newest macOS with an Apple chip, and an older one with an Intel chip.
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-15-intel, macos-26-intel]
+        os: [macos-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
@@ -138,14 +139,6 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: 24
-
-      - name: Why Safari's pictures are empty (for now)
-        # Ends the run on purpose: only this answer is wanted.
-        run: |
-          sudo safaridriver --enable
-          node mac/tests/why.mjs dist
-          exit 1
-        timeout-minutes: 6
 
       - name: Tests
         run: npm test
@@ -178,6 +171,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload the app
+        if: matrix.os == 'macos-latest'
         uses: actions/upload-artifact@v4
         with:
           name: mac-app

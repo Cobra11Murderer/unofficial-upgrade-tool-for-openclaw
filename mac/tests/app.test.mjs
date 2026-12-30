@@ -78,3 +78,13 @@ test('the installer refuses a damaged download, one without a checksum, and a re
   const r = await run(path.join(mac, 'install.sh'), [], { OCUT_TEST: '1', OCUT_APPS: apps, OCUT_GITHUB_URL: `http://127.0.0.1:${s.address().port}` }); s.close();
   assert.match(r.err, /no version for macOS yet/); assert.ok(fs.existsSync(path.join(apps, name, 'old')), 'the installed one is untouched');
 });
+test('the installer says why GitHub gave no answer', { skip }, async () => {
+  const apps = path.join(dir, 'none'); fs.mkdirSync(apps);
+  const ask = async at => { const r = await run(path.join(mac, 'install.sh'), [], { OCUT_TEST: '1', OCUT_APPS: apps, OCUT_GITHUB_URL: at }); assert.equal(r.code, 1); return r.err; };
+  let at;
+  for (const [code, says] of [[403, /60 of these requests an hour/], [429, /60 of these requests an hour/], [500, /its answer was 500/]]) {
+    const s = http.createServer((q, a) => { a.statusCode = code; a.end('{"message":"no"}'); }); await new Promise(r => s.listen(0, '127.0.0.1', r));
+    at = `http://127.0.0.1:${s.address().port}`; assert.match(await ask(at), says); s.close();
+  }
+  assert.match(await ask(at), /couldn't be reached/); assert.deepEqual(fs.readdirSync(apps), []);
+});

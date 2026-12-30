@@ -11,7 +11,12 @@ main() {
   stop() { echo "$1" >&2; exit 1; }
   [ "$(uname -s)" = Darwin ] || [ -n "${OCUT_TEST:-}" ] || stop "This is the version for macOS. For Windows, see https://github.com/$repo"
   work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
-  curl -fsSL -H "User-Agent: OpenClawUpgradeTool" "$api/repos/$repo/releases/latest" -o "$work/release.json" || stop "GitHub couldn't be reached."
+  code=$(curl -sSL -H "User-Agent: OpenClawUpgradeTool" "$api/repos/$repo/releases/latest" -o "$work/release.json" -w '%{http_code}') || stop "GitHub couldn't be reached."
+  case $code in
+    200) ;;
+    403 | 429) stop "GitHub answers only 60 of these requests an hour for one internet address, and yours has used them up. Try again in an hour." ;;
+    *) stop "GitHub didn't name the newest release (its answer was $code). Try again later." ;;
+  esac
   # One line for each value, whichever way GitHub breaks the lines.
   tr ',{}' '\n\n\n' < "$work/release.json" > "$work/lines"
   url=$(grep -o '"browser_download_url": *"[^"]*OpenClawUpgradeTool-mac-[0-9.]*\.[a-z.]*"' "$work/lines" | head -1 | sed 's/.*: *"//; s/"$//')

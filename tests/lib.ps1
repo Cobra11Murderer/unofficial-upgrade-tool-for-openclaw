@@ -59,11 +59,14 @@ function Get-ScriptText([string[]]$Names) {
     }
     Get-Variable $Names[-1] -ValueOnly
 }
+# Programs that Complete-Tests stops at the end, with a handle kept open until then. Windows gives the number of a program that
+# has ended to one that starts later, maybe in another test, and without the handle that one would be stopped instead.
+function Add-Proc($P) { foreach ($x in @($P)) { try { if ($x.Handle) { [void]$script:procs.Add($x) } } catch {} } }
 # A web server that answers 200 and writes down what's posted to it: the gateway, or Discord.
 # 'silent' takes connections and never answers.
 function Start-Server([int]$Port, [string]$File = "$Root\server.txt", [string]$Mode = 'answer') {
     $p = Start-Process $NodeExe -ArgumentList "`"$Fakes\server.js`"", $Port, "`"$File`"", $Mode -PassThru -WindowStyle Hidden
-    [void]$script:procs.Add($p)
+    Add-Proc $p
     for ($i = 0; $i -lt 100; $i++) { if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { return $p }; Start-Sleep -Milliseconds 100 }
     throw "nothing listens on port $Port"
 }
@@ -86,7 +89,7 @@ function Add-DirectStart([string]$Text, [string]$HomeDir) {
     $x = 'function Out($m) { Write-Output $m }'; if (-not $Text.Contains($x)) { throw "the job doesn't contain $x" }
     $Text.Replace($x, "$x; Import-Module ScheduledTasks; function Start-ScheduledTask { [CmdletBinding()]param([string]`$TaskName) ScheduledTasks\Start-ScheduledTask -TaskName `$TaskName -ErrorAction Stop; & '$NodeExe' '$HomeDir\start-gateway.js' }")
 }
-function Stop-FakeGateway { try { $p = Get-Process -Id ([int](Get-Content -LiteralPath $env:FAKE_GATEWAY_PID)) -ErrorAction Stop; if ($p.ProcessName -eq 'node') { $p | Stop-Process -Force } } catch {} }
+function Stop-FakeGateway { try { $p = Get-Process -Id ([int](Get-Content -LiteralPath $env:FAKE_GATEWAY_PID)) -ErrorAction Stop; if ($p.ProcessName -eq 'node' -and $p.StartTime -le (Get-Item -LiteralPath $env:FAKE_GATEWAY_PID).LastWriteTime) { $p | Stop-Process -Force } } catch {} }
 # A scheduled task under a test name, removed at the end.
 function New-TestTask([string]$Name, [string]$Exe = 'cmd.exe', [string]$Arguments = '/c exit 0') {
     $script:tasks += $Name
@@ -162,7 +165,7 @@ function New-FakeSite([int]$Port, [string]$Version, [string]$OpenClaw = '2026.12
     $all = @(foreach ($v in @('27.0.0', $false), @($Version, 'Lithium'), @('25.9.0', $false), @('24.24.0', 'Krypton'), @('22.24.0', 'Jod')) { @{ version = "v$($v[0])"; date = '2026-12-17'; lts = $v[1]; files = @("win-$arch-zip", "win-$arch-msi") } })
     Set-Content "$s\node\dist\index.json" (ConvertTo-Json -InputObject $all -Depth 4) -Encoding ASCII
     Set-Content "$s\npm\openclaw\latest" (ConvertTo-Json @{ name = 'openclaw'; version = $OpenClaw; engines = @{ node = '>=24.16.0 <25 || >=26.1.0' } }) -Encoding ASCII
-    [void]$script:procs.Add((Start-Process $NodeExe -ArgumentList "`"$Fakes\site.js`"", $Port, "`"$s`"" -PassThru -WindowStyle Hidden))
+    Add-Proc (Start-Process $NodeExe -ArgumentList "`"$Fakes\site.js`"", $Port, "`"$s`"" -PassThru -WindowStyle Hidden)
     for ($i = 0; $i -lt 100; $i++) { if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { return $s }; Start-Sleep -Milliseconds 100 }
     throw "nothing listens on port $Port"
 }
@@ -182,7 +185,7 @@ function New-HoleSite([int]$Port) {
                   'not asked for' = @(@{ id = 3; url = 'https://github.com/advisories/GHSA-9999-9999-9999'; title = 'Another'; severity = 'high'; vulnerable_versions = '*' }) } "$s\npm\-\npm\v1\security\advisories\bulk"
     Save-Json @(@{ version = 'v26.16.0'; date = '2026-12-20'; security = $false }, @{ version = 'v26.15.0'; date = '2026-12-07'; security = $true }, @{ version = 'v26.14.2'; date = '2026-12-01'; security = $false }, @{ version = 'v26.13.1'; date = '2026-11-20'; security = $true }, @{ version = 'v24.24.1'; date = '2026-12-07'; security = $true }) "$s\node\dist\index.json"
     foreach ($v in '2026.11.35', '2026.12.16', '2026.12.17', '2026.12.18', '2026.12.19') { Set-Content "$s\npm\openclaw\$v" "{`"name`":`"openclaw`",`"version`":`"$v`"}" -Encoding ASCII }; Copy-Item "$s\npm\openclaw\2026.12.19" "$s\npm\openclaw\latest"; Copy-Item "$s\npm\openclaw\2026.11.35" "$s\npm\openclaw\extended-stable"
-    [void]$script:procs.Add((Start-Process $NodeExe -ArgumentList "`"$Fakes\site.js`"", $Port, "`"$s`"" -PassThru -WindowStyle Hidden))
+    Add-Proc (Start-Process $NodeExe -ArgumentList "`"$Fakes\site.js`"", $Port, "`"$s`"" -PassThru -WindowStyle Hidden)
     for ($i = 0; $i -lt 100; $i++) { if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) { return $s }; Start-Sleep -Milliseconds 100 }
     throw "nothing listens on port $Port"
 }
@@ -209,7 +212,7 @@ function Get-TestPath { "$((Get-Item -LiteralPath "HKCU:\$script:regKey").GetVal
 function Complete-Tests {
     if ($script:regKey) { Remove-Item -LiteralPath "HKCU:\$script:regKey" -Recurse -Force -ErrorAction SilentlyContinue }
     if ($env:FAKE_GATEWAY_PID -and (Test-Path -LiteralPath $env:FAKE_GATEWAY_PID)) { Stop-FakeGateway }
-    foreach ($p in @($script:procs)) { try { if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force } } catch {} }
+    foreach ($p in @($script:procs)) { try { if (-not $p.HasExited) { $p.Kill() } } catch {} }
     # On a busy PC, Windows doesn't always remove one the first time.
     foreach ($n in $script:tasks) { for ($i = 0; $i -lt 5; $i++) { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue; if (-not (Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 } }
     # A stand-in gateway that was only just starting has no known process number yet; left alone, it

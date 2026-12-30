@@ -8,8 +8,8 @@ Invoke-Tests {
     # Starts two programs after a second, one of them with a priority of its own; writes down who they are.
     New-Item -ItemType Directory -Force "$h\dist" | Out-Null
     Set-Content "$h\dist\index.js" "const c=require('child_process'),o=require('os'),f=process.env.OCUT_KIDS;setTimeout(()=>{const s=()=>c.spawn(process.execPath,['-e','setTimeout(()=>{},90000)'],{stdio:'ignore'}),a=s(),b=s(),p=c.spawn('ping',['-n','90','127.0.0.1'],{stdio:'ignore'});o.setPriority(b.pid,19);require('fs').writeFileSync(f,[process.pid,a.pid,b.pid,p.pid].join(' '))},1000);setTimeout(()=>{},90000)"
-    $kids = { param($f) for ($i = 0; $i -lt 150 -and -not (Test-Path -LiteralPath $f); $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 200; $k = @((Get-Content -LiteralPath $f) -split ' ' | ForEach-Object { [int]$_ }); $script:procs.AddRange(@($k | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue })); $k }
-    $start = { param($p, $f) $env:OCUT_KIDS = "$h\$f"; $q = Start-Process $NodeExe -ArgumentList "`"$h\dist\index.js`"", 'gateway', '--port', $p -PassThru -WindowStyle Hidden; [void]$script:procs.Add($q); $q.Id }
+    $kids = { param($f) for ($i = 0; $i -lt 150 -and -not (Test-Path -LiteralPath $f); $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 200; $k = @((Get-Content -LiteralPath $f) -split ' ' | ForEach-Object { [int]$_ }); Add-Proc @($k | ForEach-Object { Get-Process -Id $_ -ErrorAction SilentlyContinue }); $k }
+    $start = { param($p, $f) $env:OCUT_KIDS = "$h\$f"; $q = Start-Process $NodeExe -ArgumentList "`"$h\dist\index.js`"", 'gateway', '--port', $p -PassThru -WindowStyle Hidden; Add-Proc $q; $q.Id }
 
     # A gateway that starts while the tool runs
     [OCTool.Keeper]::Port = $port; $a = & $start $port 'a.txt'; [void][OCWatch.Native]::SetSpeed($a, 0x4000, 1, 2, 0)
@@ -23,7 +23,7 @@ Invoke-Tests {
 
     # What a job of the tool starts. The tool itself is this test.
     $env:OCUT_KIDS = "$h\j.txt"; Set-Content "$h\job.js" ([IO.File]::ReadAllText("$h\dist\index.js"))
-    $free = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; [void]$script:procs.Add($free); Start-Sleep -Milliseconds 1500
+    $free = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; Add-Proc $free; Start-Sleep -Milliseconds 1500
     Check 'without a job, nothing the tool started is touched' ((& $speed $free.Id) -ne $full) (& $speed $free.Id)
     $run = Start-BackgroundScript 'param($n, $f) $p = [Diagnostics.Process]::Start((New-Object Diagnostics.ProcessStartInfo -Property @{ FileName = "cmd.exe"; Arguments = "/c `"`"$n`" `"$f`"`""; UseShellExecute = $false; CreateNoWindow = $true })); $p.WaitForExit(8000) | Out-Null' @($NodeExe, "$h\job.js")
     $k = & $kids "$h\j.txt"; $r = & $wait $k[0] 5; Check 'a program a job runs gets full speed' ($r -eq $full) $r; $r = & $wait $k[1] 5; Check 'and what that starts' ($r -eq $full) $r

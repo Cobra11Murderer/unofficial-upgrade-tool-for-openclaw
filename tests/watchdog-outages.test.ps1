@@ -17,7 +17,7 @@ Invoke-Tests {
     Check 'stale lock: noted first' ($r.Log -match 'CAUSE \(stale-lock\)' -and (Test-Path $lock))
     Update-WatchdogState @{ downSince = (Get-Date).AddMinutes(-9).ToString('o') }; $r = Invoke-Watchdog $port $task
     Check 'stale lock: removed on the next run' ($r.Log -match 'AUTOFIX: removed a stale gateway lock' -and -not (Test-Path $lock))
-    $b = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; [void]$script:procs.Add($b)
+    $b = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; Add-Proc $b
     Set-Content $lock "{`"pid`":$($b.Id),`"role`":`"cli`"}"; & $down 6; $r = Invoke-Watchdog $port $task
     Check 'another program holds the lock: named' ($r.Log -match "CAUSE \(blocked\): .*PID $($b.Id)"); Stop-Server $b; Remove-Item $lock
     $s = Start-Server $port '' 'silent'; & $down 6; $r = Invoke-Watchdog $port $task
@@ -26,7 +26,7 @@ Invoke-Tests {
     Check 'back up: the alert says why it was down' ($r.Log -match 'RECOVERED' -and $r.Posts -match 'It went down because no gateway process is running')
     Check 'back up: the cause is cleared' (-not (Read-Json $script:wdState).downCause); Stop-Server $s
     # A lock file that says "starting" for good, as OpenClaw 2026.12.20 writes it.
-    $b = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; [void]$script:procs.Add($b)
+    $b = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; Add-Proc $b
     Set-Content $lock "{`"pid`":$($b.Id),`"role`":`"gateway`",`"startupPhase`":`"starting`"}"; & $down 2; $r = Invoke-Watchdog $port $task
     Check 'a gateway that has never answered is still starting' ($r.Log -match "CAUSE \(starting\): .*PID $($b.Id)\) has been starting for") $r.Log
     & $down 2 @{ answered = $b.Id }; $r = Invoke-Watchdog $port $task

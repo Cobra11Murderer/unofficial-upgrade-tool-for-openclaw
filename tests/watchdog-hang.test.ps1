@@ -5,7 +5,7 @@ Invoke-Tests {
     $stub = "`$m = New-Object Threading.Mutex(`$false, '$mx'); [void]`$m.WaitOne(); Set-Content '$h\held.txt' `$PID; Start-Sleep 600"
     function Try-Hang($name, $path, $extra, $age, $expect, $limit = 0.1) {   # minutes; 10 for real
         Remove-Item "$h\held.txt" -ErrorAction SilentlyContinue; New-Item -ItemType Directory -Force (Split-Path $path) | Out-Null; Set-Content $path $stub
-        $p = Start-Process $ThisHost -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$path`"$extra" -PassThru -WindowStyle Hidden; [void]$script:procs.Add($p)
+        $p = Start-Process $ThisHost -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$path`"$extra" -PassThru -WindowStyle Hidden; Add-Proc $p
         while (-not (Test-Path "$h\held.txt")) { Start-Sleep -Milliseconds 100 }; Start-Sleep $age
         Initialize-Watchdog @{ '.TotalMinutes -lt 10) { continue }' = ".TotalMinutes -lt $limit) { continue }" }; Remove-Item $script:wdState -ErrorAction SilentlyContinue
         $r = Invoke-Watchdog 18949

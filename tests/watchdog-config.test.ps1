@@ -62,7 +62,7 @@ Invoke-Tests {
     $up = @('time,pid,started,privateMB,workingMB') + @(for ($m = 0; $m -le 2880; $m += 5) { & $line $m (1000 + $m / 1440 * 240 + $(if ($m % 60 -eq 0) { 400 })) }) + @(& $line 3000 9000 '8,2026-01-12T10:00:00')
     $g = Get-MemoryGrowth $up '7,2026-01-10T08:00:00'; Check 'growth per day, whatever single peaks do' ([math]::Abs($g - 240) -lt 12) "$g"
     Check 'too early to say' ($null -eq (Get-MemoryGrowth $up[0..60] '7,2026-01-10T08:00:00') -and $null -eq (Get-MemoryGrowth $up '8,2026-01-12T10:00:00')); Check 'in words' ("$(Format-MemoryGB 640) $(Format-MemoryGB 2253)" -eq '640 MB 2.2 GB')
-    $b = Start-Process $NodeExe -ArgumentList '--max-old-space-size=3000', '-e', '"globalThis.x=Buffer.alloc(3e8,1);setTimeout(()=>{},120000)"' -PassThru -WindowStyle Hidden; [void]$script:procs.Add($b); Start-Sleep 2; $b.Refresh()
+    $b = Start-Process $NodeExe -ArgumentList '--max-old-space-size=3000', '-e', '"globalThis.x=Buffer.alloc(3e8,1);setTimeout(()=>{},120000)"' -PassThru -WindowStyle Hidden; Add-Proc $b; Start-Sleep 2; $b.Refresh()
     $lock = "$oc\tmp\openclaw\gateway.state.lock"; New-Item -ItemType Directory -Force (Split-Path $lock) | Out-Null; Set-Content $lock "{`"pid`":$($b.Id),`"role`":`"gateway`"}"; Set-WatchdogState
     $r = Invoke-Watchdog $port $task '-MemoryWarnGB 0.2'; $st = Read-Json $script:wdState; $csv = @(Get-Content "$oc\logs\gateway-memory.csv"); $x = $csv[-1].Split(',')
     Check 'one line per run, and the numbers are right' ($csv.Count -eq 2 -and $x[1] -eq $b.Id -and [math]::Abs([double]$x[3] - $b.PrivateMemorySize64 / 1MB) -lt 40 -and [math]::Abs([double]$x[4] - $b.WorkingSet64 / 1MB) -lt 40) "$($csv[-1]) / $($b.PrivateMemorySize64 / 1MB) $($b.WorkingSet64 / 1MB)"

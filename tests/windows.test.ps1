@@ -178,12 +178,13 @@ public static class HiddenDesktop {
     $box = { param([string]$Title, [string[]]$Text) "o  $Title $('-' * (70 - $Title.Length))+"; $Text | ForEach-Object { "|  $("$_".PadRight(70))|" }; "+$('-' * 73)+" }; $runsLog = @()   # two upgrades, with what doctor said
     foreach ($a in 6, 2.2) { $runsLog += "$(& $stamp $a)  ==== Upgrade Now started (target: 2026.12.$(if ($a -eq 6) { 17 } else { 19 })) ===="
         $runsLog += @((& $box 'Cron' @('Access review (nothing was changed).', '1 automation will lose access at the next run:', '- morning-news: a tool it had until now')) + (& $box 'Disk space' @('80 GB are free.')) + $(if ($a -lt 3) { & $box 'Tokens and other things that run out' @('Warning: the token for the camera expires in 3 days, which is quite', 'soon, and this says so in more words than fit into one line of the list.') }) | ForEach-Object { "$(& $stamp $a)    $_" }) }
-    # Both screens at the same time.
+    # Both screens at the same time. A handle to each, so that how it ended can be told.
+    $held = { param($Id) $p = Get-Process -Id $Id; $null = $p.Handle; $p }
     $runs = @(foreach ($screen in 'this', 'small') {
         $dir = "$h\tool-$screen"; New-Item -ItemType Directory -Force $dir | Out-Null; $s = $t.Replace('-SCREEN', "-$screen"); if ($screen -eq 'small') { $s = $s.Replace($area, '(New-Object System.Drawing.Rectangle(0, 0, 1280, 672))') }
         [IO.File]::WriteAllText("$dir\upgrade-gui.ps1", $s); Copy-Item "$Repo\app.ico", "$Repo\openclaw-backup.ps1", "$Repo\install-watchdog-task.ps1" $dir; Copy-Item $script:wd "$dir\gateway-watchdog.ps1"; Save-Json @{ tourShown = $true; settings = @{ theme = $(if ($screen -eq 'small') { 'OpenClaw' } else { 'Slate and teal' }); themeMode = $(if ($screen -eq 'small') { 'Dark' } else { 'Light' }) } } "$dir\upgrade-gui-prefs.json"; Set-Content "$dir\upgrade-gui-runs.log" $runsLog -Encoding UTF8
         New-Item -ItemType Directory -Force "$dir\home\.openclaw" | Out-Null; $f = "$dir\home\.openclaw\openclaw.json"; [IO.File]::WriteAllText("$f.bak", '{ "gateway": { "port": 2 } }'); [IO.File]::WriteAllText($f, '{ "gateway": { "port": 3 }, "typo": 1 }'); [IO.File]::SetLastWriteTime("$f.bak", $n.AddDays(-3)); [IO.File]::SetLastWriteTime($f, $n.AddDays(-1))
-        $id = [HiddenDesktop]::Start("OCUT-$PID", "`"$ThisHost`" -NoProfile -STA -ExecutionPolicy Bypass -File `"$dir\upgrade-gui.ps1`" -TaskName `"OCUT NoSuch Task`"", $dir); [pscustomobject]@{ Screen = $screen; Dir = $dir; P = (Get-Process -Id $id) }
+        $id = [HiddenDesktop]::Start("OCUT-$PID", "`"$ThisHost`" -NoProfile -STA -ExecutionPolicy Bypass -File `"$dir\upgrade-gui.ps1`" -TaskName `"OCUT NoSuch Task`"", $dir); [pscustomobject]@{ Screen = $screen; Dir = $dir; P = (& $held $id) }
     })
     # And a PC without OpenClaw and without Node.js. Its own PATH is a key of the test's.
     $was = @{}; foreach ($k in 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'PATH', 'OCUT_WINDOWS') { $was[$k] = [Environment]::GetEnvironmentVariable($k) }
@@ -192,21 +193,21 @@ public static class HiddenDesktop {
     [void](New-FakeSite 18967 '26.15.1'); $env:OCUT_WINDOWS = (@($newWindows.Keys | ForEach-Object { "$_ :: $($newWindows[$_])" }) -join ' ;; ')
     $s = (Use-TestPlaces $t 18968 18967).Replace('127.0.0.1:9/', '127.0.0.1:18967/').Replace("$port", '18968').Replace('-SCREEN', '-new').Replace($wdTask, "$wdTask new").Replace("Global\OCUT-AW-$PID", "Global\OCUT-AWN-$PID"); Set-TestPath 'C:\Keep this'
     $dir = "$x\tool"; New-Item -ItemType Directory -Force $dir | Out-Null; [IO.File]::WriteAllText("$dir\upgrade-gui.ps1", $s); Copy-Item "$Repo\app.ico" $dir; Save-Json @{ tourShown = $true; settings = @{ reportDay = "$((Get-Date).DayOfWeek)"; reportHour = 0 } } "$dir\upgrade-gui-prefs.json"
-    $id = [HiddenDesktop]::Start("OCUT-$PID", "`"$ThisHost`" -NoProfile -STA -ExecutionPolicy Bypass -File `"$dir\upgrade-gui.ps1`" -TaskName `"OCUT NoSuch Task`"", $dir); $runs += [pscustomobject]@{ Screen = 'new'; Dir = $dir; P = (Get-Process -Id $id) }
+    $id = [HiddenDesktop]::Start("OCUT-$PID", "`"$ThisHost`" -NoProfile -STA -ExecutionPolicy Bypass -File `"$dir\upgrade-gui.ps1`" -TaskName `"OCUT NoSuch Task`"", $dir); $runs += [pscustomobject]@{ Screen = 'new'; Dir = $dir; P = (& $held $id) }
     # The same as on its very first launch, with nobody there who clicks anything.
     $f = New-TestHome 'first-launch'; Remove-Folder "$f\AppData\Roaming\npm"; $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
     $s = (Use-TestPlaces $plain 18968 18967).Replace('127.0.0.1:9/', '127.0.0.1:18967/').Replace("$port", '18968').Replace('-SCREEN', '-first').Replace($wdTask, "$wdTask new")
     New-Item -ItemType Directory -Force "$f\tool" | Out-Null; [IO.File]::WriteAllText("$f\tool\upgrade-gui.ps1", $s); Copy-Item "$Repo\app.ico" "$f\tool"
-    $first = Get-Process -Id ([HiddenDesktop]::Start("OCUT-$PID", "`"$ThisHost`" -NoProfile -STA -ExecutionPolicy Bypass -File `"$f\tool\upgrade-gui.ps1`" -TaskName `"OCUT NoSuch Task`"", "$f\tool"))
+    $first = & $held ([HiddenDesktop]::Start("OCUT-$PID", "`"$ThisHost`" -NoProfile -STA -ExecutionPolicy Bypass -File `"$f\tool\upgrade-gui.ps1`" -TaskName `"OCUT NoSuch Task`"", "$f\tool"))
     foreach ($k in $was.Keys) { Set-Item "env:$k" $was[$k] }; $env:OCUT_NEW_PC = ''
     $until = (Get-Date).AddMinutes(7)
     do { Start-Sleep -Milliseconds 500; $log = @(Get-Content "$f\tool\upgrade-gui.log" -Encoding UTF8 -ErrorAction SilentlyContinue) } until ("$log" -match 'Install check: |Quick setup' -or $first.HasExited -or (Get-Date) -gt $until)
     if (-not $first.HasExited) { Stop-Process -Id $first.Id -Force }; Check 'the first launch on a PC without OpenClaw opens the installation by itself' ("$log" -match 'Install check: OpenClaw none' -and "$log" -notmatch 'Quick setup|\bERROR\b') "$($log[-1])"
     foreach ($r in $runs) {
         $on = $(if ($r.Screen -eq 'small') { ', on a small screen' } elseif ($r.Screen -eq 'new') { ', on a PC without OpenClaw' })
-        $ended = $r.P.WaitForExit([int][math]::Max(1000, ($until - (Get-Date)).TotalMilliseconds)); $open = @([HiddenDesktop]::Titles()) -join ' | '; if (-not $ended) { Stop-Process -Id $r.P.Id -Force }
+        $ended = $r.P.WaitForExit([int][math]::Max(1000, ($until - (Get-Date)).TotalMilliseconds)); $open = @([HiddenDesktop]::Titles()) -join ' | '; $how = $(if ($ended) { try { 'exit code 0x{0:X}' -f $r.P.ExitCode } catch { 'exit code unknown' } } else { 'stopped by this test' }); if (-not $ended) { Stop-Process -Id $r.P.Id -Force }
         $log = @(Get-Content "$($r.Dir)\upgrade-gui.log" -Encoding UTF8 -ErrorAction SilentlyContinue)
-        Check "every window was tried$on" ($ended -and "$log" -match 'WINDOWS all done') "still open: $open; last: $($log[-1])"
+        Check "every window was tried$on" ($ended -and "$log" -match 'WINDOWS all done') "$how; still open: $open; last: $($log[-1])"
         foreach ($w in @('Main window') + @($(if ($r.Screen -eq 'new') { $newWindows } else { $windows }).Keys)) {
             $of = @($log | Where-Object { $_ -match "  WINDOW $w(?: at its smallest|, step \d+)?: (?!done)" } | ForEach-Object { $_ -replace '^\S+\s+WINDOW ', '' })
             Check "$w opens, all of its text fits, and it closes$on" (-not $of -and @($log | Where-Object { $_ -like "*WINDOW ${w}: done" }).Count) ($of -join ' || ')

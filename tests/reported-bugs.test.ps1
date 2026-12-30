@@ -5,7 +5,7 @@ Invoke-Tests {
     . ([scriptblock]::Create((Get-ScriptText 'openClawProcSrc'))); $lock = "$oc\tmp\openclaw\gateway.state.lock"; New-Item -ItemType Directory -Force (Split-Path $lock) | Out-Null
 
     # A lock whose process number belongs to another program since the PC restarted (openclaw #160061, #225681).
-    $b = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; [void]$script:procs.Add($b); $born = $b.StartTime.ToUniversalTime()
+    $b = Start-Process $NodeExe -ArgumentList '-e', '"setTimeout(()=>{},90000)"' -PassThru -WindowStyle Hidden; Add-Proc $b; $born = $b.StartTime.ToUniversalTime()
     $ms = { param([datetime]$At) [long]($At - [datetime]'1970-01-01').TotalMilliseconds }
     $write = { param($Created, $Started) Set-Content $lock (ConvertTo-Json -Compress ([ordered]@{ pid = $b.Id; ownerId = 'x'; createdAt = $Created.ToString("yyyy-MM-dd'T'HH:mm:ss.fff'Z'"); startupPhase = 'starting'; role = 'gateway'; port = $port; startTime = $(if ($Started) { & $ms $Started }) })) }
     & $write $born.AddSeconds(20) $born; Check 'the lock of a running gateway is its own' ((Get-GatewayLockHolder $lock).State -eq 'gateway') (Get-Content $lock)

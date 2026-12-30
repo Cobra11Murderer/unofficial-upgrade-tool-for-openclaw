@@ -7,7 +7,7 @@ Invoke-Tests {
     # The tool, as a program of its own: it pauses the watchdog, and carries on when it's told to.
     Set-Content "$h\tool.ps1" ($job + "`r`n`$x = Suspend-GatewayWatchdog 'the switch to OpenClaw 2026.12.20'; Set-Content '$h\ready.txt' `$x; while (-not (Test-Path '$h\go.txt')) { Start-Sleep -Milliseconds 200 }; Resume-GatewayWatchdog; Set-Content '$h\done.txt' 1")
     function Wait-File([string]$Name) { for ($i = 0; $i -lt 300; $i++) { if (Test-Path "$h\$Name") { Start-Sleep -Milliseconds 100; return "$(Get-Content "$h\$Name")" }; Start-Sleep -Milliseconds 200 }; "no $Name" }
-    function Start-Tool { Remove-Item "$h\ready.txt", "$h\go.txt", "$h\done.txt" -ErrorAction SilentlyContinue; $p = Start-Process $ThisHost -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$h\tool.ps1`"" -PassThru -WindowStyle Hidden; [void]$script:procs.Add($p); $script:said = Wait-File 'ready.txt'; $p }
+    function Start-Tool { Remove-Item "$h\ready.txt", "$h\go.txt", "$h\done.txt" -ErrorAction SilentlyContinue; $p = Start-Process $ThisHost -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$h\tool.ps1`"" -PassThru -WindowStyle Hidden; Add-Proc $p; $script:said = Wait-File 'ready.txt'; $p }
     $on = { (Get-ScheduledTask -TaskName $dog).State -ne 'Disabled' }
 
     Set-WatchdogState @{ lastKnownUp = $false; downSince = (Get-Date).AddMinutes(-6).ToString('o') }
@@ -24,7 +24,7 @@ Invoke-Tests {
     $p = Start-Tool; Set-Content "$h\go.txt" 1; $d = Wait-File 'done.txt'; $r = Invoke-Watchdog $port; Check 'finished as usual: nothing to say' ($d -eq '1' -and -not (Test-Path $file) -and (& $on) -and $r.Log -notmatch 'CUT OFF') "$d / $($r.Log)"
 
     Save-Json @{ what = 'the switch to OpenClaw 2026.12.20'; at = '2026-12-24T03:00:00' } $file; Set-Content "$h\openclaw.mjs" 'setTimeout(() => {}, 60000)'
-    $n = Start-Process $NodeExe -ArgumentList "`"$h\openclaw.mjs`"", 'doctor', '--fix' -PassThru -WindowStyle Hidden; [void]$script:procs.Add($n); Start-Sleep -Milliseconds 500; $r = Invoke-Watchdog $port
+    $n = Start-Process $NodeExe -ArgumentList "`"$h\openclaw.mjs`"", 'doctor', '--fix' -PassThru -WindowStyle Hidden; Add-Proc $n; Start-Sleep -Milliseconds 500; $r = Invoke-Watchdog $port
     Check 'its doctor still works on the databases: waits for that' (-not $r.Log -and (Test-Path $file)) $r.Log
     (Get-Item $file).LastWriteTime = (Get-Date).AddHours(-3); $r = Invoke-Watchdog $port; Check 'but not for hours' ($r.Log -match 'CUT OFF' -and -not (Test-Path $file)) $r.Log; Save-Json @{ what = 'the switch to OpenClaw 2026.12.20'; at = '2026-12-24T03:00:00' } $file
     Stop-Process -Id $n.Id -Force; [void]$n.WaitForExit(5000); $r = Invoke-Watchdog $port; Check 'and then takes over' ($r.Log -match 'CUT OFF: .* from Dec 24, 3:00 AM' -and -not (Test-Path $file)) $r.Log

@@ -37,16 +37,16 @@ Invoke-Tests {
 
     # What the gateway had started before gets the same; a priority a program chose itself stays.
     $js = "$h\parent.js"; Set-Content $js "const c=require('child_process'),o=require('os');const a=c.spawn('ping',['-n','60','127.0.0.1'],{stdio:'ignore'}),b=c.spawn('ping',['-n','60','127.0.0.1'],{stdio:'ignore'});o.setPriority(b.pid,19);require('fs').writeFileSync(process.argv[2],a.pid+' '+b.pid);setTimeout(()=>{},60000)"
-    $q = Start-Process $NodeExe -ArgumentList "`"$js`"", "`"$h\kids.txt`"" -PassThru -WindowStyle Hidden; [void]$script:procs.Add($q)
+    $q = Start-Process $NodeExe -ArgumentList "`"$js`"", "`"$h\kids.txt`"" -PassThru -WindowStyle Hidden; Add-Proc $q
     for ($i = 0; $i -lt 100 -and -not (Test-Path "$h\kids.txt"); $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 300; $k = (Get-Content "$h\kids.txt") -split ' ' | ForEach-Object { [int]$_ }
-    $script:procs.AddRange(@($k | ForEach-Object { Get-Process -Id $_ })); foreach ($id in $q.Id, $k[0]) { [void][OCWatch.Native]::SetSpeed($id, 0x4000, 1, 2, 0) }
+    Add-Proc @($k | ForEach-Object { Get-Process -Id $_ }); foreach ($id in $q.Id, $k[0]) { [void][OCWatch.Native]::SetSpeed($id, 0x4000, 1, 2, 0) }
     Set-Content "$dir\gateway.state.lock" "{`"pid`":$($q.Id),`"role`":`"gateway`"}"; $r = & $set Full
     Check 'programs it had started get it too' ((& $prio $k[0]) -eq $normal -and (& $prio $q.Id) -eq $normal) "$(& $prio $k[0])"
     Check 'but not one with a priority of its own' ((& $prio $k[1]) -like '40 *') "$(& $prio $k[1])"
 
     # A gateway that's still starting has no lock file yet, and doesn't answer: known by its command line.
     Stop-FakeGateway; Remove-Item "$dir\gateway.state.lock"; New-Item -ItemType Directory -Force "$h\dist" | Out-Null; Set-Content "$h\dist\index.js" 'setTimeout(()=>{},120000)'
-    $new = { param($p) $q = Start-Process $NodeExe -ArgumentList "`"$h\dist\index.js`"", 'gateway', '--port', $p -PassThru -WindowStyle Hidden; [void]$script:procs.Add($q); Start-Sleep -Milliseconds 500; $q.Id }
+    $new = { param($p) $q = Start-Process $NodeExe -ArgumentList "`"$h\dist\index.js`"", 'gateway', '--port', $p -PassThru -WindowStyle Hidden; Add-Proc $q; Start-Sleep -Milliseconds 500; $q.Id }
     $other = & $new 18999; $mine = & $new $port; $r = Invoke-Watchdog $port 'OCUT no such task'
     Check 'a gateway that is still starting gets it' ((& $prio $mine) -eq $normal -and $r.Log -match 'SPEED kept at full') "$(& $prio $mine) $($r.Log)"
     Check 'but not one on another port' ((& $prio $other) -like '* 0') (& $prio $other)
@@ -55,14 +55,14 @@ Invoke-Tests {
     Set-Content "$h\later.js" "const a=require('child_process').spawn('ping',['-n','60','127.0.0.1'],{stdio:'ignore'});require('fs').writeFileSync(process.argv[2],''+a.pid);setTimeout(()=>{},60000)"
     Stop-Process -Id $mine -Force; Set-Content "$h\dist\index.js" "setTimeout(()=>require('child_process').spawn(process.execPath,[$(ConvertTo-Json "$h\later.js"),$(ConvertTo-Json "$h\later.txt")],{stdio:'ignore'}),process.env.OCUT_LATE|0);setTimeout(()=>{},120000)"
     $env:OCUT_LATE = '15000'; $mine = & $new $port; $r = Invoke-Watchdog $port 'OCUT no such task'; Check 'the gateway first' ((& $prio $mine) -eq $normal -and -not (Test-Path "$h\later.txt")) "$(& $prio $mine)"
-    for ($i = 0; $i -lt 900 -and -not (Test-Path "$h\later.txt"); $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 300; $late = [int](Get-Content "$h\later.txt"); [void]$script:procs.Add((Get-Process -Id $late))
+    for ($i = 0; $i -lt 900 -and -not (Test-Path "$h\later.txt"); $i++) { Start-Sleep -Milliseconds 100 }; Start-Sleep -Milliseconds 300; $late = [int](Get-Content "$h\later.txt"); Add-Proc (Get-Process -Id $late)
     $was = & $prio $late; $r = Invoke-Watchdog $port 'OCUT no such task'; Check 'a program it started since: at the next run' ($was -ne $normal -and (& $prio $late) -eq $normal -and $r.Log -notmatch 'SPEED') "$was -> $(& $prio $late) $($r.Log)"
 
     # Down, and it comes back while the watchdog is still there: at full speed from then on. The start file shows that OpenClaw is
     # set up here: with neither that nor a task, the watchdog would only wait for its setup.
     Set-Content "$h\.openclaw\gateway.cmd" '@rem a gateway that was set up'
     Stop-Process -Id $mine -Force; Set-WatchdogState; $env:OCUT_LATE = '90000'; Start-Sleep -Milliseconds 500; $l = @(Get-Content $script:wdLog).Count
-    $x = Start-Process $ThisHost -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$($script:wd)`" -Port $port -GatewayTaskName `"OCUT no such task`" -SlowStartupMin 0 -StallWarnSec 0 -LowDiskGB 0" -PassThru -WindowStyle Hidden; [void]$script:procs.Add($x)
+    $x = Start-Process $ThisHost -ArgumentList "-NoProfile -ExecutionPolicy Bypass -File `"$($script:wd)`" -Port $port -GatewayTaskName `"OCUT no such task`" -SlowStartupMin 0 -StallWarnSec 0 -LowDiskGB 0" -PassThru -WindowStyle Hidden; Add-Proc $x
     for ($i = 0; $i -lt 300 -and "$(Get-Content $script:wdLog -ErrorAction SilentlyContinue | Select-Object -Skip $l)" -notmatch 'DOWN: '; $i++)   # it can be writing just then
         { Start-Sleep -Milliseconds 100 }
     $mine = & $new $port; [void]$x.WaitForExit(60000); $log = "$(Get-Content $script:wdLog | Select-Object -Skip $l)"

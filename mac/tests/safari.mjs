@@ -2,11 +2,25 @@
 // upgrade work with clicks? Needs a Mac with "safaridriver --enable". Pictures go to the folder given.
 //   node mac/tests/safari.mjs dist
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { ink } from './picture.mjs';
+
+// Safari's remote control sometimes stops answering, on GitHub's Intel Macs for one. That says nothing about the window,
+// so then it's tried once more from the start, with a new Safari. Anything wrong with the window itself fails at once.
+const silent = 75;
+if (!process.env.OCUT_SAFARI_TRY) {
+  let r;
+  for (const go of ['1', '2']) {
+    r = spawnSync(process.execPath, process.argv.slice(1), { stdio: 'inherit', timeout: 130000, killSignal: 'SIGKILL', env: { ...process.env, OCUT_SAFARI_TRY: go } });
+    if (r.status !== silent && !r.error) break;
+    console.log(`::warning::Safari's remote control stopped answering (try ${go} of 2).`);
+    if (process.env.CI) for (const name of ['safaridriver', 'Safari']) spawnSync('killall', ['-9', name]);
+  }
+  process.exit(r.status ?? 1);
+}
 
 const to = path.resolve(process.argv[2] ?? '.'), env = { ...process.env }, wait = ms => new Promise(r => setTimeout(r, ms));
 fs.mkdirSync(to, { recursive: true });
@@ -18,8 +32,8 @@ const w = await (await import('../lib/server.mjs')).serve({ idleMs: 600000 });
 const plain = http.createServer((q, a) => { a.writeHead(200, { 'Content-Type': 'text/html' }); a.end('<!doctype html><title>x</title><body style="background:#fafafc"><h1>A simple page</h1><p style="background:#27796c;padding:40px">Text</p>'); });
 await new Promise(r => plain.listen(0, r));
 const driver = spawn('safaridriver', ['-p', '4455'], { env, stdio: 'inherit' });
-async function call(method, where, body) {
-  const r = await fetch(`http://127.0.0.1:4455${where}`, { method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }), v = (await r.json()).value;
+async function call(method, where, body, ms = 25000) {
+  const r = await fetch(`http://127.0.0.1:4455${where}`, { signal: AbortSignal.timeout(ms), method, headers: { 'Content-Type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}) }), v = (await r.json()).value;
   if (!r.ok) throw new Error(`${where}: ${v?.error}: ${v?.message}`);
   return v;
 }
@@ -41,7 +55,7 @@ const seen = `return ['h1', '#gateway .text', '.versions .have', '.versions .new
 })`;
 try {
   for (let i = 0; ; i++) try { if ((await call('GET', '/status')).ready) break; } catch (e) { if (i > 50) throw e; await wait(200); }
-  const s = await call('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } }); session = `/session/${s.sessionId}`;
+  const s = await call('POST', '/session', { capabilities: { alwaysMatch: { browserName: 'safari' } } }, 60000); session = `/session/${s.sessionId}`;
   console.log('Safari', s.capabilities.browserVersion);
   await call('POST', `${session}/window/rect`, { width: 900, height: 800 });
   await call('POST', `${session}/url`, { url: `http://localhost:${plain.address().port}/` });
@@ -57,5 +71,5 @@ try {
   await call('POST', `${session}/window/rect`, { width: 420, height: 800 }); await wait(500); console.log('Too wide for a narrow window:', await run('return document.documentElement.scrollWidth - innerWidth')); await picture('4-narrow');
   console.log('The window works in Safari.');
 } catch (e) { failed = e; console.error(e); }
-if (session) await call('DELETE', session).catch(() => {});
-driver.kill(); plain.close(); w.close(); await t.end(); process.exit(failed ? 1 : 0);
+if (session) await call('DELETE', session, undefined, 5000).catch(() => {});
+driver.kill(); plain.close(); w.close(); await t.end(); process.exit(failed ? (failed.name === 'TimeoutError' ? silent : 1) : 0);

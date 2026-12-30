@@ -151,6 +151,8 @@ jobs:
         timeout-minutes: 5
 
       - name: Upgrade a real OpenClaw, and go back
+        # Also when Safari had trouble: this is the more important answer.
+        if: ${{ !cancelled() }}
         run: sh mac/tests/real.sh
         env:
           THROWAWAY: "yes"

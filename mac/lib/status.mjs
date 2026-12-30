@@ -112,8 +112,8 @@ export async function checkBefore(status, to, kind) {
   if (back && status.channel === 'extended-stable') say('stop', "This OpenClaw follows the extended-stable releases, and there its updater doesn't go back to a version.");
 
   const tag = back ? ['--tag', to] : [];
-  const [info, node, serviceRuns, today, dry, holes] = await Promise.all([
-    versionInfo(to).catch(e => ({ error: e })), nodeVersion(), g?.node ? nodeVersion(g.node) : '', databaseFormats(),
+  const [info, had, node, serviceRuns, today, dry, holes] = await Promise.all([
+    versionInfo(to).catch(e => ({ error: e })), back ? null : versionInfo(status.installed).catch(() => null), nodeVersion(), g?.node ? nodeVersion(g.node) : '', databaseFormats(),
     openclawJson(['update', ...tag, '--dry-run', '--json', ...(back ? ['--yes'] : [])], { timeoutMs: 180000 }),
     knownHoles([...new Set([status.installed, to])]).catch(() => null),
   ]);
@@ -131,9 +131,12 @@ export async function checkBefore(status, to, kind) {
   if (why && back) say('stop', `OpenClaw ${to} can't read today's data: ${why}. Going back to it needs a backup from before the change, which this version of the tool can't put back. OpenClaw's own steps: docs.openclaw.ai/cli/update/repair-and-recovery`);
   else if (why) say('stop', `OpenClaw ${to} can't read today's data: ${why}.`);
   else if (info.formats && today.state) {
-    const rises = ['state', 'agent'].some(k => info.formats[k] && today[k] && Number(info.formats[k]) > Number(today[k]));
-    if (rises && !back) say('warn', "This upgrade changes the format of OpenClaw's databases. Older versions can't read them afterwards, so the backup matters.");
-    else say('ok', back ? `OpenClaw ${to} can read today's data.` : 'The databases keep their format.');
+    // The two versions are compared, not the new one with today's databases: these only say who can read them, which is
+    // nearly always an older version than the one that wrote them.
+    if (back) say('ok', `OpenClaw ${to} can read today's data.`);
+    else if (!had?.formats) say('warn', "Whether this upgrade changes the format of OpenClaw's databases couldn't be found out, so the backup matters.");
+    else if (['state', 'agent'].some(k => Number(info.formats[k]) > Number(had.formats[k]))) say('warn', `This upgrade changes the format of OpenClaw's databases. OpenClaw ${status.installed} may not be able to read them afterwards, so the backup matters.`);
+    else say('ok', 'The databases keep their format.');
   }
   if (back) say('warn', "Going back changes only the program. Settings that a newer version has changed stay as they are.");
 
@@ -156,6 +159,7 @@ export async function checkBefore(status, to, kind) {
     if (opens.length) say('warn', `Has ${countHoles(opens)} that ${status.installed} doesn't have.`);
     if (!then.length && holes.from.length === 2) say('ok', `No security hole is known in OpenClaw ${to}.`);
     if (!closes.length && !opens.length && then.length) say('warn', `Still has ${countHoles(then)}.`);
+    if (holes.from.length < 2) say('warn', `Only ${holes.from[0] === 'npm' ? "npm's" : "GitHub's"} list of known security holes could be looked up. There may be more.`);
   } else say('warn', "Known security holes couldn't be looked up.");
   for (const n of nodes) { const fix = await nodeFix(n).catch(() => ''); if (fix) say('warn', `Node.js ${n} has a known security hole. ${fix} closes it.`); }
   return { to, checks, closes, opens };

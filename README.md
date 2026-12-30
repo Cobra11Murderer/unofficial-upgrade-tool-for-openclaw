@@ -41,7 +41,7 @@ The version for macOS is a program of its own (in [`mac/`](mac)), because on a M
 - **Going back** to an earlier version. If that version can't read today's data, the tool says so before it touches anything.
 - Buttons to restart, start and stop the gateway, to finish or repair an update that was cut off, to make a backup, and to read what's new.
 
-**Install or update it** (macOS 13.5 or newer, no administrator rights needed):
+**Install or update it** (macOS 13.5 or newer, tried on macOS 15 and 26, no administrator rights needed):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/master/mac/install.sh | sh

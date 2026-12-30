@@ -73,7 +73,12 @@ export function plainNotes(text) {
 
 // Known security holes, from two lists that each lack what the other has for a while: OpenClaw's own at GitHub, and
 // npm's. `from` says which of them answered: an empty list means nothing if nobody could be asked.
-export const knownHoles = versions => keep(`holes ${versions}`, 120, async () => {
+export async function knownHoles(versions) {
+  const r = await askForHoles(versions);
+  if (r.from.length < 2) kept.delete(`holes ${versions}`); // half an answer: ask again next time
+  return r;
+}
+const askForHoles = versions => keep(`holes ${versions}`, 120, async () => {
   const u = urls(), found = new Map(), from = [];
   const level = s => ({ moderate: 'medium' })[String(s).toLowerCase()] ?? (/^(critical|high|medium|low)$/i.test(s) ? String(s).toLowerCase() : 'unrated');
   const id = s => /GHSA(?:-[0-9a-z]{4}){3}/.exec(String(s ?? ''))?.[0] ?? '';

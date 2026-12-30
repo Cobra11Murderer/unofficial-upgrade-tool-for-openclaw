@@ -67,8 +67,21 @@ test('going back to a version that cannot read the databases is stopped, to one 
   assert.match(c.stops.join(), /can't read today's data: the agents' databases need format 43 now, and it knows up to 30/); await t.end();
   c = await check({ installed: '2026.12.23' }, 'back', '2026.12.22', databases);
   assert.deepEqual(c.stops, []); assert.ok(c.oks.some(x => /can read today's data/.test(x))); assert.ok(c.warns.some(x => /^Has 1 known security hole/.test(x)), c.warns.join('\n')); await t.end();
+  c = await check({ installed: '2026.11.35' }, 'upgrade', undefined, () => { database(path.join(t.dir, '.openclaw', 'state', 'openclaw.sqlite'), 42); });
+  assert.ok(c.warns.some(x => /changes the format.* 2026\.11\.35 may not be able/.test(x)), c.warns.join('\n')); await t.end();
+  // Both versions know agent format 48, and these databases can be read from 43 on.
   c = await check({}, 'upgrade', undefined, databases);
-  assert.ok(c.warns.some(x => /changes the format/.test(x)));
+  assert.deepEqual(c.warns, []); assert.ok(c.oks.includes('The databases keep their format.'), c.oks.join('\n')); await t.end();
+  c = await check({}, 'upgrade', undefined, () => { databases(); delete t.web.versions['2026.12.22']; });
+  assert.ok(c.warns.some(x => /^Whether this upgrade changes the format/.test(x)), c.warns.join('\n'));
+});
+test('when only one of the two lists of security holes answers, it says so, and asks again next time', async () => {
+  let c = await check({}, 'upgrade', undefined, () => { t.web.advisories = null; });
+  assert.ok(c.warns.some(x => /^Only npm's list/.test(x)), c.warns.join('\n')); assert.ok(!c.oks.some(x => /hole/.test(x)));
+  t.web.advisories = []; const { checkBefore } = await import('../lib/status.mjs');
+  assert.ok((await checkBefore(c.s, c.s.latest, 'upgrade')).checks.some(x => x.level === 'ok' && /^No security hole is known/.test(x.text))); await t.end();
+  c = await check({}, 'upgrade', undefined, () => { t.web.npmHoles = null; });
+  assert.ok(c.warns.some(x => /^Only GitHub's list/.test(x)), c.warns.join('\n')); assert.ok(c.oks.some(x => /^Closes 1/.test(x)));
 });
 test('going back: a version npm does not have, and the extended-stable channel', async () => {
   let c = await check({}, 'back', '2026.12.1'); assert.match(c.stops.join(), /npm has no OpenClaw 2026\.12\.1/); await t.end();

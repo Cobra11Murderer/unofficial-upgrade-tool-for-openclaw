@@ -94,11 +94,18 @@ export async function findOpenClaw() {
   return { cli, app };
 }
 
+// The search path for OpenClaw's own commands. A Mac can have several Node.js, and npm puts the openclaw command next to
+// the one that it was installed with, so that one goes first, whatever the shell would take.
+export async function commandPath() {
+  const all = await searchPath(), { cli } = await findOpenClaw(), dir = cli ? path.dirname(cli) : '';
+  return dir && findOnPath('node', dir) ? [dir, ...all.split(path.delimiter).filter(d => d !== dir)].join(path.delimiter) : all;
+}
+
 export async function openclaw(args, options = {}) {
   const { cli } = await findOpenClaw();
   if (!cli) return { code: -1, out: '', err: 'openclaw was not found', timedOut: false, stopped: false };
   // NO_COLOR: plain text for the log. The rest keeps commands from waiting for an answer nobody can give here.
-  const env = { ...process.env, PATH: await searchPath(), NO_COLOR: '1', FORCE_COLOR: '0', ...options.env };
+  const env = { ...process.env, PATH: await commandPath(), NO_COLOR: '1', FORCE_COLOR: '0', ...options.env };
   return runFile(cli, args, { ...options, env });
 }
 // The result of a command with --json; `value` is null if there was none. Warnings can stand in front of it.

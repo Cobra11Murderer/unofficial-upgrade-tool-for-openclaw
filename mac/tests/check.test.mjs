@@ -28,6 +28,25 @@ test('settings with a mistake, an unfinished update and a refusal are stops', as
   c = await check({ activeRun: { runId: 'x', status: 'running' } }); assert.match(c.stops.join(), /Another update/); await t.end();
   c = await check({ dry: 'refuses' }); assert.match(c.stops.join(), /updater refuses: it can't stop the gateway safely/);
 });
+test('of several Node.js, the one next to the openclaw command counts', async () => {
+  t = await setup({}); const { commandPath, forgetPath } = await import('../lib/system.mjs'), before = { ...process.env };
+  const own = path.join(t.dir, 'own'), other = path.join(t.dir, 'other');
+  for (const d of [own, other]) { fs.mkdirSync(d); fs.writeFileSync(path.join(d, 'node'), '#!/bin/sh\necho v1.2.3\n', { mode: 0o755 }); }
+  fs.writeFileSync(path.join(own, 'openclaw'), '#!/bin/sh\n', { mode: 0o755 });
+  try {
+    process.env.PATH = [other, own, before.PATH].join(path.delimiter); delete process.env.OCUT_OPENCLAW; forgetPath();
+    const dirs = (await commandPath()).split(path.delimiter);
+    assert.equal(dirs[0], own); assert.equal(dirs.filter(d => d === own).length, 1); assert.ok(dirs.includes(other));
+    fs.rmSync(path.join(own, 'node')); assert.equal((await commandPath()).split(path.delimiter)[0], other, 'without a Node.js beside it, the usual order');
+  } finally { process.env.PATH = before.PATH; process.env.OCUT_OPENCLAW = before.OCUT_OPENCLAW; forgetPath(); }
+});
+test("the gateway's own Node.js is looked at too", { skip: process.platform === 'win32' && 'needs a shell script as a program' }, async () => {
+  const service = v => () => { const f = path.join(t.dir, 'node'); fs.writeFileSync(f, `#!/bin/sh\necho v${v}\n`, { mode: 0o755 }); t.set({ program: [f, 'index.js', 'gateway'] }); };
+  let c = await check({}, 'upgrade', undefined, service('20.1.0'));
+  assert.equal(c.stops.length, 1); assert.match(c.stops[0], /needs Node\.js >=22\.0\.0, and the gateway runs on 20\.1\.0\. Update that Node\.js first/); await t.end();
+  c = await check({}, 'upgrade', undefined, service('23.4.5'));
+  assert.deepEqual(c.stops, []); assert.ok(c.oks.some(x => /^Node\.js 23\.4\.5 and [\d.]+ fit\.$/.test(x)), c.oks.join('\n'));
+});
 test('a Node.js that is too old is a stop', async () => {
   const c = await check({}, 'upgrade', undefined, () => { const info = t.web.info; t.web.info = v => ({ ...info(v), engines: { node: '>=98.0.0' } }); });
   assert.match(c.stops.join(), /needs Node\.js >=98/);

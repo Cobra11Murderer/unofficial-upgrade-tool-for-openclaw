@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { backupDir, findOpenClaw, freeBytes, openclaw, openclawJson, readable, readJson, redact, runFile, searchPath, stateDir, tilde, toolDir } from './system.mjs';
+import { backupDir, commandPath, findOpenClaw, freeBytes, openclaw, openclawJson, readable, readJson, redact, runFile, stateDir, tilde, toolDir } from './system.mjs';
 import { backChoices, countHoles, holesIn, knownHoles, nodeFix, versionInfo, versionList } from './releases.mjs';
 import { inRange, isNewer } from './versions.mjs';
 
@@ -18,6 +18,8 @@ export async function probe(url, ms = 5000) {
 
 const gatewayUrl = g => { try { return new URL(g?.gateway?.controlUiLinks?.httpUrl).href; } catch { return `http://127.0.0.1:${g?.gateway?.port ?? 18789}/`; } };
 const commandText = g => (g?.service?.command?.programArguments ?? []).join(' ');
+// The Node.js that the gateway's service runs on. OpenClaw's updater goes by it, and it needn't be the shell's.
+const serviceNode = g => { const f = g?.service?.command?.programArguments?.[0] ?? ''; return path.isAbsolute(f) && path.basename(f) === 'node' && fs.existsSync(f) ? f : ''; };
 
 export async function readStatus() {
   const { cli, app } = await findOpenClaw();
@@ -38,7 +40,7 @@ export async function readStatus() {
   s.gateway = {
     url, ...(await probe(url)), service: gv?.service?.loaded === true || !!gv?.service?.command,
     version: uv?.releaseStatus?.gateway?.version ?? gv?.gateway?.version ?? '',
-    configValid: gv?.config?.cli?.valid !== false, node: '',
+    configValid: gv?.config?.cli?.valid !== false, node: serviceNode(gv),
     // OpenClaw's Mac app runs its own copy, and updates it itself.
     byApp: /\/OpenClaw\.app\//.test(args) || args.includes(path.join(stateDir(), 'runtime') + path.sep),
   };
@@ -56,9 +58,10 @@ export async function readStatus() {
   return s;
 }
 
-// Which Node.js the openclaw command runs with.
-export async function nodeVersion() {
-  const r = await runFile(process.platform === 'win32' ? process.execPath : '/usr/bin/env', process.platform === 'win32' ? ['--version'] : ['node', '--version'], { env: { ...process.env, PATH: await searchPath() }, timeoutMs: 20000 });
+// Which Node.js the openclaw command runs with, or the version of the one at `file`.
+export async function nodeVersion(file) {
+  const [program, ...args] = file ? [file] : process.platform === 'win32' ? [process.execPath] : ['/usr/bin/env', 'node'];
+  const r = await runFile(program, [...args, '--version'], { env: { ...process.env, PATH: await commandPath() }, timeoutMs: 20000 });
   return /v(\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? '';
 }
 
@@ -109,8 +112,8 @@ export async function checkBefore(status, to, kind) {
   if (back && status.channel === 'extended-stable') say('stop', "This OpenClaw follows the extended-stable releases, and there its updater doesn't go back to a version.");
 
   const tag = back ? ['--tag', to] : [];
-  const [info, node, today, dry, holes] = await Promise.all([
-    versionInfo(to).catch(e => ({ error: e })), nodeVersion(), databaseFormats(),
+  const [info, node, serviceRuns, today, dry, holes] = await Promise.all([
+    versionInfo(to).catch(e => ({ error: e })), nodeVersion(), g?.node ? nodeVersion(g.node) : '', databaseFormats(),
     openclawJson(['update', ...tag, '--dry-run', '--json', ...(back ? ['--yes'] : [])], { timeoutMs: 180000 }),
     knownHoles([...new Set([status.installed, to])]).catch(() => null),
   ]);
@@ -121,10 +124,9 @@ export async function checkBefore(status, to, kind) {
   if (g?.up && !g.service) say('warn', "The gateway doesn't run as a service of this Mac. If it was started by hand in Terminal, it may have to be started by hand again.");
   if (g && !g.configValid) say('stop', "OpenClaw's settings have a mistake, so the new version couldn't start with them. Run: openclaw config validate");
 
-  if (info.node && node) {
-    if (inRange(info.node, node)) say('ok', `Node.js ${node} fits.`);
-    else say('stop', `OpenClaw ${to} needs Node.js ${info.node}, and this Mac has ${node}. Update Node.js first.`);
-  }
+  const nodes = [...new Set([serviceRuns, node].filter(Boolean))], unfit = info.node ? nodes.filter(n => !inRange(info.node, n)) : [];
+  for (const n of unfit) say('stop', `OpenClaw ${to} needs Node.js ${info.node}, and ${nodes.length < 2 ? 'this Mac has' : n === serviceRuns ? 'the gateway runs on' : 'the openclaw command runs on'} ${n}. Update ${nodes.length < 2 ? 'Node.js' : 'that Node.js'} first.`);
+  if (info.node && nodes.length && !unfit.length) say('ok', `Node.js ${nodes.join(' and ')} ${nodes.length < 2 ? 'fits' : 'fit'}.`);
   const why = whyUnreadable(info.formats, today);
   if (why && back) say('stop', `OpenClaw ${to} can't read today's data: ${why}. Going back to it needs a backup from before the change, which this version of the tool can't put back. OpenClaw's own steps: docs.openclaw.ai/cli/update/repair-and-recovery`);
   else if (why) say('stop', `OpenClaw ${to} can't read today's data: ${why}.`);
@@ -155,7 +157,7 @@ export async function checkBefore(status, to, kind) {
     if (!then.length && holes.from.length === 2) say('ok', `No security hole is known in OpenClaw ${to}.`);
     if (!closes.length && !opens.length && then.length) say('warn', `Still has ${countHoles(then)}.`);
   } else say('warn', "Known security holes couldn't be looked up.");
-  if (node) { const fix = await nodeFix(node).catch(() => ''); if (fix) say('warn', `Node.js ${node} has a known security hole. ${fix} closes it.`); }
+  for (const n of nodes) { const fix = await nodeFix(n).catch(() => ''); if (fix) say('warn', `Node.js ${n} has a known security hole. ${fix} closes it.`); }
   return { to, checks, closes, opens };
 }
 

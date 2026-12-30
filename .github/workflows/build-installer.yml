@@ -135,6 +135,14 @@ jobs:
         with:
           node-version: 24
 
+      - name: Why Safari's pictures are empty (for now)
+        # Ends the run on purpose: only this answer is wanted.
+        run: |
+          sudo safaridriver --enable
+          node mac/tests/why.mjs dist
+          exit 1
+        timeout-minutes: 6
+
       - name: Tests
         run: npm test
         working-directory: mac

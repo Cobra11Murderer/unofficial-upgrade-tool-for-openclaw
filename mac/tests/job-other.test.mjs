@@ -27,10 +27,12 @@ test('finish or repair', async () => {
 test('the gateway: stop, start, restart', async () => {
   for (const [kind, up] of [['stop', true], ['start', false], ['restart', true]]) {
     const j = await run({ up }, kind);
-    // The fake gateway closes its port a moment later than a real one, hence the second look for "stop".
+    // The fake gateway closes its port a moment later than a real one, so what the job says about "stop" isn't checked here.
     assert.equal(t.read().up, kind !== 'stop'); if (kind !== 'stop') assert.equal(j.outcome, 'done', j.message);
     await t.end();
   }
+  await run({ stop: 'old' }, 'stop'); assert.equal(t.read().up, false); assert.deepEqual(t.calls().filter(c => c.startsWith('gateway stop')), ['gateway stop --force', 'gateway stop']); await t.end();
+  const f = await run({ stop: 'fails' }, 'stop'); assert.equal(f.outcome, 'failed'); assert.match(f.message, /still answers\. OpenClaw says: the service manager refused/); await t.end();
   const j = await run({ noStart: true, up: false }, 'start', {}, (job, t) => { t.limits.start = 4000; });
   assert.equal(j.outcome, 'failed'); assert.match(j.message, /did not come up/);
 });
@@ -40,5 +42,5 @@ test('the gateway of the Mac app, or one without a service, is left alone', asyn
   const u = await run({ program: ['/Applications/OpenClaw.app/Contents/Resources/node', 'gateway'] }, 'upgrade');
   assert.equal(u.outcome, 'failed'); assert.deepEqual(updates(), []); await t.end();
   const k = await run({ service: false }, 'stop');
-  assert.equal(k.outcome, 'failed'); assert.ok(!t.calls().includes('gateway stop'));
+  assert.equal(k.outcome, 'failed'); assert.ok(!t.calls().some(c => c.startsWith('gateway stop')));
 });

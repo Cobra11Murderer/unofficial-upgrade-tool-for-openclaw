@@ -32,8 +32,9 @@ if [ "$(uname -s)" = Darwin ]; then
   window="$HOME/Library/Application Support/OpenClaw Upgrade Tool/window.json"
   for _ in $(seq 1 60); do [ -s "$window" ] && break; sleep 1; done
   [ -s "$window" ] || fail "the app didn't open its window"
+  sleep 20; mkdir -p "$here/../dist"; screencapture -x "$here/../dist/mac-screen.png" || echo "No picture of the screen."
   node -e 'const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")), at = `http://127.0.0.1:${w.port}`, headers = { Cookie: `ocut=${w.key}`, Origin: at, "Content-Type": "application/json" };
-    fetch(`${at}/api/hello`, { headers }).then(r => r.json()).then(async h => { console.log("The window answers:", h.tool, h.version); const c = await (await fetch(`${at}/api/check`, { method: "POST", headers, body: "{}" })).json(); console.log(c.checks.map(x => `${x.level}  ${x.text}`).join("\n")); await fetch(`${at}/api/quit`, { method: "POST", headers, body: "{}" }); if (!c.checks.length || c.checks.some(x => x.level === "stop")) process.exit(1); }).catch(e => { console.error(e); process.exit(1); })' "$window" || fail "the window's check"
+    fetch(`${at}/api/hello`, { headers }).then(r => r.json()).then(async h => { console.log("The window answers:", h.tool, h.version, "- open in the browser:", h.pages); const c = await (await fetch(`${at}/api/check`, { method: "POST", headers, body: "{}" })).json(); console.log(c.checks.map(x => `${x.level}  ${x.text}`).join("\n")); await fetch(`${at}/api/quit`, { method: "POST", headers, body: "{}" }); if (!c.checks.length || c.checks.some(x => x.level === "stop")) process.exit(1); }).catch(e => { console.error(e); process.exit(1); })' "$window" || fail "the window's check"
 fi
 
 say "Check"; tool check || fail "the check found something that speaks against it"

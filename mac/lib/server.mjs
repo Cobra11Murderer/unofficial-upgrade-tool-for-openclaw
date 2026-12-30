@@ -107,7 +107,7 @@ export async function serve({ idleMs = 90000 } = {}) {
       if (u.pathname === '/' && tickets.delete(u.searchParams.get('key'))) return reply(303, '', 'text/plain', { Location: '/', 'Set-Cookie': `ocut=${key}; HttpOnly; SameSite=Strict; Path=/` });
       if (!same(/(?:^|;\s*)ocut=([0-9a-f]+)/.exec(q.headers.cookie ?? '')?.[1])) return reply(403, 'This window is closed. Open the Upgrade Tool for OpenClaw again.', 'text/plain');
       if (q.method === 'GET' && pages[u.pathname]) { const [f, type] = pages[u.pathname]; return reply(200, fs.readFileSync(path.join(ui, f)), type); }
-      if (q.method === 'GET' && u.pathname === '/api/hello') return reply(200, { tool: 'openclaw-upgrade-tool', version });
+      if (q.method === 'GET' && u.pathname === '/api/hello') return reply(200, { tool: 'openclaw-upgrade-tool', version, pages: watchers.size });
       if (q.method === 'GET' && u.pathname === '/api/events') {
         a.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
         a.write(`event: hello\ndata: ${JSON.stringify({ version, newTool, status, reading: !!reading, job: job?.view() ?? null, log: job?.log.slice(-800) ?? [], backups: listBackups(), backupDir: tilde(backupDir()) })}\n\n`);

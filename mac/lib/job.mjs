@@ -230,10 +230,14 @@ async function gateway(job) {
   const s = await readStatus();
   if (s.gateway?.byApp) return job.finish('failed', "This gateway belongs to OpenClaw's Mac app. Start and stop it there.");
   if (!s.gateway?.service) return job.finish('failed', "The gateway isn't a service of this Mac, so this tool can't do that. OpenClaw makes it one with: openclaw gateway install");
-  const r = await openclaw(['gateway', job.kind], { timeoutMs: limits.start, onLine: l => job.say(l) });
-  if (job.kind === 'stop') {
-    const p = await probe(s.gateway.url);
-    return job.finish(p.up ? 'failed' : 'done', p.up ? 'The gateway still answers.' : 'The gateway is stopped. It starts again when you log in, or with Start.');
+  const options = { timeoutMs: limits.start, onLine: l => job.say(l) }, stop = job.kind === 'stop';
+  // Outside of Terminal, OpenClaw stops a gateway only with --force. It still ends in an orderly way. Older versions may
+  // not know that option for "stop".
+  let r = await openclaw(['gateway', job.kind, ...(stop ? ['--force'] : [])], options);
+  if (stop && r.code !== 0 && /unknown option/i.test(r.err + r.out)) r = await openclaw(['gateway', 'stop'], options);
+  if (stop) {
+    const p = await probe(s.gateway.url), why = redact((r.err || r.out).trim().split('\n').at(-1) ?? '');
+    return job.finish(p.up ? 'failed' : 'done', p.up ? `The gateway still answers.${r.code !== 0 && why ? ` OpenClaw says: ${why}` : ''}` : 'The gateway is stopped. It starts again when you log in, or with Start.');
   }
   // The command gives up on a slow start before the gateway does (exit code 2), so look for ourselves.
   job.step('healthy', 'Waiting until the gateway is ready');

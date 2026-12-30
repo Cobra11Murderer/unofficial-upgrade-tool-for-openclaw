@@ -18,6 +18,9 @@ else if (is('gateway', 'status')) {
   out({ cli: { version: s.installed }, service: { loaded: s.service, command: s.service ? { programArguments: s.program ?? ['/opt/homebrew/bin/node', '/opt/homebrew/lib/node_modules/openclaw/dist/index.js', 'gateway'] } : null },
     config: { cli: { valid: s.configValid ?? true } }, gateway: { port: s.port, controlUiLinks: { httpUrl: `http://127.0.0.1:${s.port}/` }, version: null } });
 } else if (is('gateway')) {
+  if (args[1] === 'stop' && s.stop === 'old' && args.includes('--force')) { err("error: unknown option '--force'"); await quit(1); }
+  if (args[1] === 'stop' && s.stop !== 'old' && !args.includes('--force')) { err('This stops a running gateway. Use --force if you mean it.'); await quit(1); }
+  if (args[1] === 'stop' && s.stop === 'fails') { err('the service manager refused'); await quit(1); }
   if (s.noStart && args[1] !== 'stop') { err('the gateway did not come up'); await quit(1); }
   save({ up: args[1] !== 'stop', ...(s.trial && args[1] !== 'stop' ? { installed: s.trial, running: s.trial, trial: '', last: run({ after: { version: s.trial }, downtimeMs: 4000 }), activeRun: null } : { running: s.installed }) });
 } else if (is('update', 'status')) {

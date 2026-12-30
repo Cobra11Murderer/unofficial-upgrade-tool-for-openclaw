@@ -1,0 +1,37 @@
+name: Install on a Mac
+
+# The README's command on Macs that have never seen the tool, with the release that is out. By hand after a release,
+# and whenever a test branch for the Mac version is pushed.
+on:
+  push:
+    branches:
+      - "mac-*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install, open, and what macOS says to a download
+        run: sh mac/tests/installed.sh
+        env:
+          THROWAWAY: "yes"
+      - name: Upload pictures of the screen
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: installed-${{ matrix.os }}
+          path: dist/*.png
+          if-no-files-found: ignore

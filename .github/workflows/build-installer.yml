@@ -139,6 +139,12 @@ jobs:
         run: npm test
         working-directory: mac
 
+      - name: The window in Safari
+        run: |
+          sudo safaridriver --enable
+          node mac/tests/safari.mjs dist
+        timeout-minutes: 5
+
       - name: Upgrade a real OpenClaw, and go back
         run: sh mac/tests/real.sh
         env:
@@ -151,12 +157,12 @@ jobs:
           tail -n 200 "$HOME/Library/Application Support/OpenClaw Upgrade Tool/logs/"*.log "$HOME/Library/Application Support/OpenClaw Upgrade Tool/window.log" || true
           tail -n 100 "$HOME/Library/Logs/openclaw/gateway.log" || true
 
-      - name: Upload a picture of the window
+      - name: Upload pictures of the window
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: mac-screen
-          path: dist/mac-screen.png
+          path: dist/*.png
           if-no-files-found: ignore
 
       - name: Upload the app

@@ -45,6 +45,7 @@ process.exit(1);
 JS
   shown=yes; node /tmp/ocut-pages.mjs "$window" || shown=no
   sleep 8; screencapture -x "$here/../dist/mac-screen.png" || echo "No picture of the screen."
+  open -a Safari; sleep 15; screencapture -x "$here/../dist/mac-screen-later.png" || true
   [ $shown = yes ] || fail "the page didn't open in the browser"
   node -e 'const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")), at = `http://127.0.0.1:${w.port}`, headers = { Cookie: `ocut=${w.key}`, Origin: at, "Content-Type": "application/json" };
     fetch(`${at}/api/hello`, { headers }).then(r => r.json()).then(async h => { console.log("The window answers:", h.tool, h.version); const c = await (await fetch(`${at}/api/check`, { method: "POST", headers, body: "{}" })).json(); console.log(c.checks.map(x => `${x.level}  ${x.text}`).join("\n")); await fetch(`${at}/api/quit`, { method: "POST", headers, body: "{}" }); if (!c.checks.length || c.checks.some(x => x.level === "stop")) process.exit(1); }).catch(e => { console.error(e); process.exit(1); })' "$window" || fail "the window's check"

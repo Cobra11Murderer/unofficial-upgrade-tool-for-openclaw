@@ -1,0 +1,11 @@
+{
+  "name": "unofficial-upgrade-tool-for-openclaw",
+  "version": "1.27.0",
+  "private": true,
+  "description": "Unofficial Upgrade Tool for OpenClaw, the version for macOS",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.13" },
+  "bin": { "openclaw-upgrade-tool": "openclaw-upgrade-tool.mjs" },
+  "scripts": { "test": "node --test --test-timeout=120000 \"tests/*.test.mjs\"" }
+}

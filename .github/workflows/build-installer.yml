@@ -4,6 +4,8 @@ on:
   push:
     branches:
       - master
+      # Tries only the version for macOS.
+      - "mac-*"
     tags:
       - "v*.*.*"
   workflow_dispatch: {}
@@ -13,6 +15,7 @@ permissions:
 
 jobs:
   build:
+    if: ${{ !startsWith(github.ref, 'refs/heads/mac-') }}
     runs-on: windows-latest
     steps:
       - name: Check out repo
@@ -117,3 +120,55 @@ jobs:
           name: ${{ steps.notes.outputs.name }}
           body_path: release-body.md
           files: dist/*.exe
+
+  mac:
+    # The version for macOS (mac/), on a real Mac: its tests, then the app with a real OpenClaw whose gateway is a real
+    # launchd service. A job of its own, so that trouble with GitHub's Macs doesn't hold up the Windows installer.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Tests
+        run: npm test
+        working-directory: mac
+
+      - name: Upgrade a real OpenClaw, and go back
+        run: sh mac/tests/real.sh
+        env:
+          THROWAWAY: "yes"
+        timeout-minutes: 40
+
+      - name: Logs, if that went wrong
+        if: failure()
+        run: |
+          tail -n 200 "$HOME/Library/Application Support/OpenClaw Upgrade Tool/logs/"*.log "$HOME/Library/Application Support/OpenClaw Upgrade Tool/window.log" || true
+          tail -n 100 "$HOME/Library/Logs/openclaw/gateway.log" || true
+
+      - name: Upload the app
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-app
+          path: dist/OpenClawUpgradeTool-mac-*.zip
+          if-no-files-found: error
+
+  mac-release:
+    # After the Windows job, which makes the release and its text. Without a Mac that passed, there's no Mac file.
+    needs: [build, mac]
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: dist
+      - name: Attach the Mac app to the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*.zip

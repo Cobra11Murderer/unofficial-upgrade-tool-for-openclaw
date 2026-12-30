@@ -5,7 +5,7 @@
 [![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![Build installer](https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/actions/workflows/build-installer.yml/badge.svg)](https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/actions/workflows/build-installer.yml)
 
-A one-click upgrade tool for a local [OpenClaw](https://github.com/openclaw/openclaw) gateway install on Windows, built after `openclaw update` / `openclaw update repair` got permanently stuck behind a Windows-specific limitation in the updater's own stale-lease cleanup (it can't verify old process IDs are dead on Windows: `Exact process command census is unavailable on win32` — see [openclaw/openclaw#170956](https://github.com/openclaw/openclaw/issues/170956)).
+A one-click upgrade tool for a local [OpenClaw](https://github.com/openclaw/openclaw) gateway install on Windows, with a smaller version [for macOS](#on-a-mac). It was built after `openclaw update` / `openclaw update repair` got permanently stuck behind a Windows-specific limitation in the updater's own stale-lease cleanup (it can't verify old process IDs are dead on Windows: `Exact process command census is unavailable on win32` — see [openclaw/openclaw#170956](https://github.com/openclaw/openclaw/issues/170956)).
 
 **Unofficial** means just that: this is an independent project. It isn't made, endorsed or supported by the OpenClaw Foundation, and "OpenClaw" is used only to say what the tool works with. Problems with this tool belong in [its own issues](https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/issues), not OpenClaw's.
 
@@ -29,6 +29,34 @@ Instead of `openclaw update`, this installs the package with npm, sequenced to a
 1. **EBUSY/EPERM on a native `.node` file** if you replace OpenClaw while the gateway is still running (it holds a file lock). So the new version is installed into a folder of its own, and takes the old one's place once the gateway's process is gone.
 2. **Skipped `postinstall-bundled-plugins.mjs`** if you don't pass `--allow-scripts=openclaw` to npm — leaves bundled plugins stale, and can leave agent-database schema migrations unapplied, which crashes the gateway on its next start with a schema-version mismatch.
 
+## On a Mac
+
+The version for macOS is a program of its own (in [`mac/`](mac)), because on a Mac OpenClaw's own updater works well: it prepares the new version next to the running one, and returns to the old one if the gateway doesn't come up. So the Mac version doesn't replace that updater. It adds what's missing around it:
+
+![The Mac version's window, with a finished upgrade](docs/screenshot-mac.png)
+
+- **A backup before every change**, checked by OpenClaw. If it fails, you're asked how to go on, and nothing has been changed by then.
+- **A check beforehand** that changes nothing: whether Node.js fits, whether there's enough space, whether OpenClaw's settings have a mistake, whether the databases change, which known security holes it closes, and what OpenClaw's updater thinks of it.
+- **What really happened.** The updater's command can end without an error while the new version is only prepared. The tool reads the updater's record, then watches the gateway for half a minute and compares its version.
+- **Going back** to an earlier version. If that version can't read today's data, the tool says so before it touches anything.
+- Buttons to restart, start and stop the gateway, to finish or repair an update that was cut off, to make a backup, and to read what's new.
+
+**Install or update it** (macOS 13.5 or newer, no administrator rights needed):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/master/mac/install.sh | sh
+```
+
+That downloads the newest release, compares its checksum with GitHub's, and puts **Upgrade Tool for OpenClaw** into Applications. The app isn't signed with an Apple developer certificate. If you download the zip with a browser instead, macOS refuses to open it the first time: allow it under System Settings > Privacy & Security > **Open Anyway**.
+
+The window opens in your browser. It's a page that the tool serves on your Mac only, and other web pages and other users can't use it. Closing it during an upgrade doesn't stop the upgrade. Everything also works in Terminal:
+
+```sh
+node mac/openclaw-upgrade-tool.mjs status    # also: check, upgrade, back, backup, repair, restart, start, stop
+```
+
+**What it doesn't do:** it has no watchdog (macOS already restarts a gateway that ends), no overnight upgrades, no alerts, and no security check of its own. It can't put an old backup back, and it never deletes backups; they're in `~/OpenClawBackups`. The gateway that belongs to OpenClaw's own Mac app updates itself, so the tool leaves it alone.
+
 ## Files
 
 | File | What it does |
@@ -44,6 +72,7 @@ Instead of `openclaw update`, this installs the package with npm, sequenced to a
 | `gateway-watchdog.ps1` | The optional Gateway Watchdog itself — see below. Installed to `%USERPROFILE%\.openclaw` (not `{app}`), so it keeps running independently of this tool's own install/uninstall. |
 | `install-watchdog-task.ps1` / `uninstall-watchdog-task.ps1` | Register/unregister the "OpenClaw Gateway Watchdog" Scheduled Task — run automatically by the installer/uninstaller (and by **Quick setup** or **Diagnose & Fix** if the watchdog was skipped at install time), not meant to be run by hand. A copy of the watchdog is kept in the install folder for that. |
 | `openclaw-backup.ps1` | Makes, tests and copies backups (see Backups below). Installed next to the watchdog in `%USERPROFILE%\.openclaw`; the watchdog starts it when a backup is due, and the tool's Backups window runs it on demand. |
+| `mac/` | The version for macOS: `openclaw-upgrade-tool.mjs` and `lib/` (Node.js, without other packages), `ui/` (the window), `app/` and `build.sh` (the app), `install.sh`, and its tests. `tests/real.sh` upgrades a real OpenClaw on GitHub's Mac and goes back. |
 | `packaging/winget.ps1` | Writes the winget package files for a published release. |
 | `tests/check-syntax.ps1` | Parses every script, including the ones kept as text inside `upgrade-gui.ps1` for background jobs. |
 | `tests/run-tests.ps1` | Runs every `tests/*.test.ps1` under Windows PowerShell and PowerShell 7: the watchdog, backups, restore, upgrades, installing OpenClaw, Node.js updates, the health check, doctor's notes, scheduled jobs, OpenClaw's settings and their history, themes, bugs that people have reported to OpenClaw, and every window (on a hidden desktop, also at the size of a small laptop screen), against stand-ins for OpenClaw, npm, GitHub and Discord. Runs a few files at a time (`-Jobs`), at low priority. Needs Node.js 22.5+; doesn't touch your OpenClaw. |
@@ -341,6 +370,8 @@ These were all found and fixed live while building this tool — recorded here s
 If this saved you some time, you can [buy me a coffee via PayPal](https://www.paypal.com/donate/?business=XVM2FPJGKNFW6&no_recurring=0&item_name=Thank+you+for+your+support.+This+will+inspire+me+to+continue+working+to+add+more+programs+and+features&currency_code=USD).
 
 ## Requirements
+
+For Windows (for a Mac, see [On a Mac](#on-a-mac): macOS 13.5 or newer, and an OpenClaw that's installed already):
 
 - Windows, PowerShell 5.1+
 - Node/npm and `openclaw` on PATH

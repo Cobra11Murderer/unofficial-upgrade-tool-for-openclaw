@@ -1,0 +1,40 @@
+#!/bin/sh
+# Installs the Unofficial Upgrade Tool for OpenClaw on a Mac, or updates it:
+#   curl -fsSL https://raw.githubusercontent.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/master/mac/install.sh | sh
+# It takes the newest release from GitHub, compares its checksum with the one GitHub names, and puts the app into
+# Applications. Nothing else is changed, and it needs no administrator rights.
+set -eu
+main() {
+  repo="Cobra11Murderer/unofficial-upgrade-tool-for-openclaw"
+  api=${OCUT_GITHUB_URL:-https://api.github.com}
+  name="Upgrade Tool for OpenClaw.app"
+  stop() { echo "$1" >&2; exit 1; }
+  [ "$(uname -s)" = Darwin ] || [ -n "${OCUT_TEST:-}" ] || stop "This is the version for macOS. For Windows, see https://github.com/$repo"
+  work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+  curl -fsSL -H "User-Agent: OpenClawUpgradeTool" "$api/repos/$repo/releases/latest" -o "$work/release.json" || stop "GitHub couldn't be reached."
+  # One line for each value, whichever way GitHub breaks the lines.
+  tr ',{}' '\n\n\n' < "$work/release.json" > "$work/lines"
+  url=$(grep -o '"browser_download_url": *"[^"]*OpenClawUpgradeTool-mac-[0-9.]*\.[a-z.]*"' "$work/lines" | head -1 | sed 's/.*: *"//; s/"$//')
+  [ -n "$url" ] || stop "The newest release has no version for macOS yet."
+  file=${url##*/}
+  # The checksum stands in the same entry as the file's name.
+  want=$(awk -v f="$file" 'index($0, "\"name\"") && index($0, f) { here = 1 } here && /"digest"/ { print; exit }' "$work/lines" | sed -n 's/.*sha256:\([0-9a-f]\{64\}\).*/\1/p')
+  [ -n "$want" ] || stop "GitHub names no checksum for $file, so it isn't installed."
+  echo "Downloading $file..."
+  curl -fsSL "$url" -o "$work/$file" || stop "The download didn't work."
+  if command -v shasum >/dev/null 2>&1; then have=$(shasum -a 256 "$work/$file"); else have=$(sha256sum "$work/$file"); fi
+  [ "${have%% *}" = "$want" ] || stop "The download is damaged: its checksum isn't the one GitHub names. Nothing was installed."
+  mkdir "$work/new"
+  case $file in *.zip) ditto -x -k "$work/$file" "$work/new" ;; *) tar -xzf "$work/$file" -C "$work/new" ;; esac
+  [ -x "$work/new/$name/Contents/MacOS/launch" ] || stop "The download doesn't hold the app. Nothing was installed."
+  into=${OCUT_APPS:-/Applications}
+  if [ ! -w "$into" ]; then into="$HOME/Applications"; mkdir -p "$into"; fi
+  # The old one is moved aside until the new one is in place.
+  if [ -e "$into/$name" ]; then mv "$into/$name" "$work/old"; fi
+  if ! mv "$work/new/$name" "$into/$name"; then [ ! -e "$work/old" ] || mv "$work/old" "$into/$name"; stop "The app couldn't be put into $into."; fi
+  echo "Installed: $into/$name"
+  echo "Open it from Launchpad or Finder, or with:"
+  echo "  open \"$into/$name\""
+}
+# In a function, so that a download of this script that breaks off does nothing.
+main

@@ -1,0 +1,35 @@
+#!/bin/sh
+# Starts the tool when its app is opened. Finder gives a program almost no PATH, so look where Node.js usually is.
+# This has to end right away: macOS doesn't start an app a second time while it still runs, so a click on it could
+# not bring the window back.
+here=$(cd "$(dirname "$0")/.." && pwd)
+tool="$here/Resources/tool/openclaw-upgrade-tool.mjs"
+state=${OPENCLAW_STATE_DIR:-$HOME/.openclaw}
+
+good() { [ -x "$1" ] && "$1" -e 'const [a, b] = process.versions.node.split(".").map(Number); process.exit(a > 22 || (a === 22 && b >= 13) ? 0 : 1)' >/dev/null 2>&1; }
+try() { for n in "$@"; do if good "$n"; then node=$n; return 0; fi; done; return 1; }
+# The newest of several versions next to each other: v9 comes before v26, so not by name.
+newest() { ls -d "$@" 2>/dev/null | awk -F/ '{ v = ""; for (i = NF; i > 0; i--) if ($i ~ /^(node-)?v[0-9]/) { v = $i; break } gsub(/[^0-9.]/, "", v); split(v, p, "."); printf "%05d%05d%05d %s\n", p[1], p[2], p[3], $0 }' | sort -r | cut -d' ' -f2-; }
+
+find_node() {
+  [ -n "$OCUT_NODE" ] && try "$OCUT_NODE" && return 0
+  try "$(command -v node 2>/dev/null)" /opt/homebrew/bin/node /usr/local/bin/node && return 0
+  try /opt/homebrew/opt/node*/bin/node /usr/local/opt/node*/bin/node "$HOME/.volta/bin/node" && return 0
+  old=$IFS; IFS='
+'
+  # shellcheck disable=SC2046
+  try $(newest "$HOME"/.nvm/versions/node/v*/bin/node "$HOME"/.local/share/fnm/node-versions/v*/installation/bin/node "$state"/tools/node-v*/bin/node "$state"/tools/cli-node/*/bin/node); found=$?
+  IFS=$old
+  [ $found = 0 ] && return 0
+  # Somewhere else: ask the shell the way Terminal starts it. Its settings can print something too, hence the mark.
+  try "$("${SHELL:-/bin/zsh}" -l -i -c 'echo "__OCUT__$(command -v node)"' 2>/dev/null </dev/null | sed -n 's/^__OCUT__//p' | tail -1)"
+}
+
+if find_node; then exec "$node" "$tool" "${@:-open}"; fi
+message="This tool needs Node.js 22.13 or newer, the program that OpenClaw runs on, and didn't find it on this Mac. OpenClaw's installer brings it along."
+echo "$message" >&2
+if [ -x /usr/bin/osascript ] && [ -z "$OCUT_NO_BROWSER" ]; then
+  answer=$(/usr/bin/osascript -e "display dialog \"$message\" with title \"Upgrade Tool for OpenClaw\" buttons {\"OpenClaw's install page\", \"Close\"} default button \"Close\"" 2>/dev/null)
+  case $answer in *install*) /usr/bin/open "https://docs.openclaw.ai/install" ;; esac
+fi
+exit 1

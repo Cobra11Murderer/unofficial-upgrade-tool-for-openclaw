@@ -1,0 +1,184 @@
+// What is installed, whether the gateway answers, and the checks before an upgrade.
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { backupDir, findOpenClaw, freeBytes, openclaw, openclawJson, readable, readJson, redact, runFile, searchPath, stateDir, tilde, toolDir } from './system.mjs';
+import { backChoices, countHoles, holesIn, knownHoles, nodeFix, versionInfo, versionList } from './releases.mjs';
+import { inRange, isNewer } from './versions.mjs';
+
+// { up, ready, status }. Something that answers without being ready is still starting, or a part of it failed.
+export async function probe(url, ms = 5000) {
+  try {
+    const r = await fetch(new URL('readyz', url), { signal: AbortSignal.timeout(ms), redirect: 'manual' });
+    const b = readJson(await r.text());
+    // Older versions know no /readyz: there an answer at all has to do.
+    return { up: true, ready: r.status === 404 || (b ? b.coreReady === true || b.ready === true : r.ok), failing: b?.failing ?? [], status: r.status };
+  } catch { return { up: false, ready: false, failing: [], status: 0 }; }
+}
+
+const gatewayUrl = g => { try { return new URL(g?.gateway?.controlUiLinks?.httpUrl).href; } catch { return `http://127.0.0.1:${g?.gateway?.port ?? 18789}/`; } };
+const commandText = g => (g?.service?.command?.programArguments ?? []).join(' ');
+
+export async function readStatus() {
+  const { cli, app } = await findOpenClaw();
+  const s = { at: Date.now(), cli, app, installed: '', latest: '', channel: 'stable', update: false, gateway: null, active: null, last: null, repair: '', problem: '' };
+  if (!cli) { s.problem = app ? 'app' : 'none'; return s; }
+  const [g, u] = await Promise.all([
+    openclawJson(['gateway', 'status', '--json'], { timeoutMs: 90000 }),
+    openclawJson(['update', 'status', '--json'], { timeoutMs: 90000 }),
+  ]);
+  const gv = g.value, uv = u.value;
+  s.installed = uv?.releaseStatus?.cli?.version ?? gv?.cli?.version ?? '';
+  if (!s.installed) {
+    const r = await openclaw(['--version'], { timeoutMs: 60000 });
+    s.installed = /\d{4}\.\d+\.\d+[\w.-]*/.exec(r.out)?.[0] ?? '';
+    if (!s.installed) { s.problem = 'silent'; s.why = redact((r.err || r.out || g.err).trim().split('\n').slice(-3).join('\n')); return s; }
+  }
+  const url = gatewayUrl(gv), args = commandText(gv);
+  s.gateway = {
+    url, ...(await probe(url)), service: gv?.service?.loaded === true || !!gv?.service?.command,
+    version: uv?.releaseStatus?.gateway?.version ?? gv?.gateway?.version ?? '',
+    configValid: gv?.config?.cli?.valid !== false, node: '',
+    // OpenClaw's Mac app runs its own copy, and updates it itself.
+    byApp: /\/OpenClaw\.app\//.test(args) || args.includes(path.join(stateDir(), 'runtime') + path.sep),
+  };
+  s.channel = uv?.channel?.value ?? 'stable';
+  s.kind = uv?.update?.installKind ?? '';
+  s.active = uv?.activeRun ?? null; s.last = uv?.lastRun ?? null;
+  s.trial = uv?.releaseStatus?.trial?.phase === 'pending' ? uv.releaseStatus.trial.version : '';
+  s.repair = uv?.abandonedRun || uv?.staleRun ? 'stale' : uv?.owedSteps?.length ? 'owed' : '';
+  s.latest = uv?.availability?.latestVersion ?? '';
+  try {
+    const list = await versionList();
+    s.latest = s.latest || list.tags[s.channel === 'extended-stable' || s.channel === 'beta' ? s.channel : 'latest'] || '';
+  } catch (e) { s.offline = e.message; }
+  s.update = uv?.availability?.available === true || isNewer(s.latest, s.installed);
+  return s;
+}
+
+// Which Node.js the openclaw command runs with.
+export async function nodeVersion() {
+  const r = await runFile(process.platform === 'win32' ? process.execPath : '/usr/bin/env', process.platform === 'win32' ? ['--version'] : ['node', '--version'], { env: { ...process.env, PATH: await searchPath() }, timeoutMs: 20000 });
+  return /v(\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? '';
+}
+
+export async function databaseFormats() {
+  const r = await runFile(process.execPath, ['--no-warnings', fileURLToPath(new URL('./read-databases.mjs', import.meta.url)), stateDir()], { timeoutMs: 120000, env: process.env });
+  return readJson(r.out) ?? {};
+}
+// Why a version that knows the formats `knows` can't read today's databases; '' if it can, or nothing says it can't.
+export function whyUnreadable(knows, today) {
+  if (!knows || !today) return '';
+  return [['state', 'the main database needs'], ['agent', "the agents' databases need"]]
+    .filter(([k]) => today[k] && knows[k] && Number(today[k]) > Number(knows[k]))
+    .map(([k, t]) => `${t} format ${today[k]} now, and it knows up to ${knows[k]}`).join('; ');
+}
+
+const historyFile = () => path.join(toolDir(), 'history.jsonl');
+export function readHistory() {
+  try { return fs.readFileSync(historyFile(), 'utf8').split('\n').map(readJson).filter(Boolean); } catch { return []; }
+}
+export function addHistory(entry) {
+  try { fs.mkdirSync(toolDir(), { recursive: true, mode: 0o700 }); fs.appendFileSync(historyFile(), `${JSON.stringify(entry)}\n`, { mode: 0o600 }); } catch {}
+}
+
+export function listBackups() {
+  const dir = backupDir();
+  try {
+    return fs.readdirSync(dir).filter(n => n.endsWith('openclaw-backup.tar.gz'))
+      .map(name => { const st = fs.statSync(path.join(dir, name)); return { name, path: path.join(dir, name), at: st.mtimeMs, bytes: st.size }; })
+      .sort((a, b) => b.at - a.at);
+  } catch { return []; }
+}
+
+export async function goBackList(status) {
+  const list = await versionList();
+  return backChoices(list.versions, status.installed, readHistory());
+}
+
+// What to know before a change to version `to`. Every check: { level: 'ok' | 'warn' | 'stop', text }.
+export async function checkBefore(status, to, kind) {
+  const checks = [], say = (level, text) => checks.push({ level, text });
+  const g = status.gateway, back = kind === 'back';
+  if (g?.byApp) {
+    say('stop', "This gateway belongs to OpenClaw's Mac app, which updates it itself: in OpenClaw's dashboard, Settings, Updates. This tool leaves it alone.");
+    return { to, checks };
+  }
+  if (!to) { say('stop', 'Which version is the newest could not be found out. Is this Mac online?'); return { to, checks }; }
+  if (status.active) say('stop', 'Another update of OpenClaw is running, or was cut off. Wait until it has finished, or use Finish or repair.');
+  if (back && status.channel === 'extended-stable') say('stop', "This OpenClaw follows the extended-stable releases, and there its updater doesn't go back to a version.");
+
+  const tag = back ? ['--tag', to] : [];
+  const [info, node, today, dry, holes] = await Promise.all([
+    versionInfo(to).catch(e => ({ error: e })), nodeVersion(), databaseFormats(),
+    openclawJson(['update', ...tag, '--dry-run', '--json', ...(back ? ['--yes'] : [])], { timeoutMs: 180000 }),
+    knownHoles([...new Set([status.installed, to])]).catch(() => null),
+  ]);
+  if (info.error) say(info.error.status === 404 ? 'stop' : 'warn', info.error.status === 404 ? `npm has no OpenClaw ${to}.` : `npm couldn't be asked about OpenClaw ${to} (${info.error.message}).`);
+  if (g?.ready) say('ok', 'The gateway runs. It keeps running while the new version is prepared.');
+  else if (g?.up) say('warn', `The gateway answers, but isn't ready${g.failing.length ? ` (${g.failing.join(', ')})` : ''}.`);
+  else say('warn', g?.service ? 'The gateway is off. The new version starts it at the end.' : "The gateway is off, and isn't a service of this Mac. The new version gets ready, and takes over when you start the gateway yourself.");
+  if (g?.up && !g.service) say('warn', "The gateway doesn't run as a service of this Mac. If it was started by hand in Terminal, it may have to be started by hand again.");
+  if (g && !g.configValid) say('stop', "OpenClaw's settings have a mistake, so the new version couldn't start with them. Run: openclaw config validate");
+
+  if (info.node && node) {
+    if (inRange(info.node, node)) say('ok', `Node.js ${node} fits.`);
+    else say('stop', `OpenClaw ${to} needs Node.js ${info.node}, and this Mac has ${node}. Update Node.js first.`);
+  }
+  const why = whyUnreadable(info.formats, today);
+  if (why && back) say('stop', `OpenClaw ${to} can't read today's data: ${why}. Going back to it needs a backup from before the change, which this version of the tool can't put back. OpenClaw's own steps: docs.openclaw.ai/cli/update/repair-and-recovery`);
+  else if (why) say('stop', `OpenClaw ${to} can't read today's data: ${why}.`);
+  else if (info.formats && today.state) {
+    const rises = ['state', 'agent'].some(k => info.formats[k] && today[k] && Number(info.formats[k]) > Number(today[k]));
+    if (rises && !back) say('warn', "This upgrade changes the format of OpenClaw's databases. Older versions can't read them afterwards, so the backup matters.");
+    else say('ok', back ? `OpenClaw ${to} can read today's data.` : 'The databases keep their format.');
+  }
+  if (back) say('warn', "Going back changes only the program. Settings that a newer version has changed stay as they are.");
+
+  const room = [['OpenClaw', freeBytes(stateDir()), 3e9], ['the backup', freeBytes(backupDir()), 1e9]].filter(([, free]) => free != null);
+  const tight = room.find(([, free, need]) => free < need);
+  if (tight) say('stop', `Only ${readable(tight[1])} is free for ${tight[0]}. The upgrade needs about ${readable(tight[2])}.`);
+  else if (room.length) say('ok', `${readable(Math.min(...room.map(r => r[1])))} free.`);
+
+  // What OpenClaw's own updater thinks of it, without changing anything.
+  const run = dry.value?.run ?? dry.value;
+  if (dry.value?.status === 'error' || run?.status === 'failed') say('stop', `OpenClaw's updater refuses: ${reasonText(dry.value)}`);
+  else if (!dry.value) say('warn', `OpenClaw's updater couldn't give a preview${dry.timedOut ? ' within 3 minutes' : ''}.`);
+  for (const n of dry.value?.notes ?? []) if (/would refuse/i.test(n)) say('stop', redact(n));
+
+  let closes = [], opens = [];
+  if (holes) {
+    const now = holesIn(holes, status.installed), then = holesIn(holes, to);
+    closes = now.filter(h => !then.some(x => x.id === h.id)); opens = then.filter(h => !now.some(x => x.id === h.id));
+    if (closes.length) say('ok', `Closes ${countHoles(closes)}.`);
+    if (opens.length) say('warn', `Has ${countHoles(opens)} that ${status.installed} doesn't have.`);
+    if (!then.length && holes.from.length === 2) say('ok', `No security hole is known in OpenClaw ${to}.`);
+    if (!closes.length && !opens.length && then.length) say('warn', `Still has ${countHoles(then)}.`);
+  } else say('warn', "Known security holes couldn't be looked up.");
+  if (node) { const fix = await nodeFix(node).catch(() => ''); if (fix) say('warn', `Node.js ${node} has a known security hole. ${fix} closes it.`); }
+  return { to, checks, closes, opens };
+}
+
+// Why an update ended the way it did, in a sentence. Takes both forms of the updater's answer.
+const reasons = {
+  'no-target': 'that version could not be found',
+  'gateway-stop-unverified': "it can't stop the gateway safely, because the gateway doesn't run as a service of this Mac. Stop it where it was started, then try again",
+  'invalid-config': "OpenClaw's settings have a mistake. Run: openclaw config validate",
+  'update-running': 'another update is running',
+  'already-current': 'this version is installed already',
+  'state-migrated-no-rollback': 'the new version has already changed the data, so the old one could not be put back. Use Finish or repair',
+  'rollback-state-unverified': 'it is not certain that the old version can read the data. Use Finish or repair',
+  'update-recovery-pending': 'an earlier update was not finished. Use Finish or repair',
+  'gateway-readiness-unverified': 'the gateway was still starting when the updater stopped waiting',
+  'still-starting': 'the gateway was still starting when the updater stopped waiting',
+  'global-install-permission-denied': "this account may not write to npm's folder. The administrator who installed OpenClaw has to update it",
+  'preflight-insufficient-space': 'there is not enough free space', 'snapshot-capacity-insufficient': 'there is not enough free space', 'snapshot-space-preflight': 'there is not enough free space',
+  'restart-unhealthy': 'the gateway did not come up with the new version',
+};
+export function reasonText(v) {
+  const run = v?.run ?? v, reason = v?.reason ?? run?.reason ?? '';
+  const more = run?.origin?.nextAction ?? v?.failedStep?.stderrTail ?? run?.steps?.flatMap(s => s.failureFacts ?? []).find(f => f.message)?.message ?? '';
+  const first = redact(more).split('\n').find(l => l.trim()) ?? '';
+  return reasons[reason] ? `${reasons[reason]}.` : [reason && `"${reason}"`, first].filter(Boolean).join(': ') || 'no reason given';
+}
+export { tilde };

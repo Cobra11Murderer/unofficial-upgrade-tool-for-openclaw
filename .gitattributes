@@ -11,3 +11,9 @@
 *.ico binary
 *.png binary
 *.zip binary
+*.icns binary
+
+# The version for macOS: its scripts don't run with Windows line ends.
+mac/** text=auto eol=lf
+mac/**/*.icns binary
+mac/**/*.png binary

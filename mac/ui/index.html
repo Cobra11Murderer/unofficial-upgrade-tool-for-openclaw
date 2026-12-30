@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Upgrade Tool for OpenClaw</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<header>
+  <img src="/icon.png" alt="" width="28" height="28">
+  <h1>Unofficial Upgrade Tool for OpenClaw</h1>
+  <button id="refresh" class="quiet">Refresh</button>
+</header>
+<main>
+  <section id="now" aria-live="polite">
+    <p id="gateway"><span class="dot"></span><span class="text">Looking for OpenClaw...</span></p>
+    <p id="versions" class="versions" hidden><span class="have"></span><span class="arrow" aria-hidden="true">&rarr;</span><span class="new"></span></p>
+    <p id="hint" class="dim" hidden></p>
+    <div class="row">
+      <button id="upgrade" class="main" disabled>Upgrade</button>
+      <button id="check" disabled>Check first</button>
+      <button id="notes" class="link" hidden>What's new?</button>
+    </div>
+  </section>
+
+  <section id="job" hidden aria-live="polite">
+    <h2 id="job-title"></h2>
+    <ol id="steps"></ol>
+    <div id="ask" hidden><p></p><div class="row"></div></div>
+    <p id="outcome" hidden></p>
+    <div class="row"><button id="cancel" hidden>Cancel</button><button id="log-toggle" class="link" aria-expanded="false" aria-controls="log">Show the log</button><button id="log-folder" class="link">Open the log folder</button></div>
+    <pre id="log" hidden tabindex="0" aria-label="Log"></pre>
+  </section>
+
+  <section id="report" hidden>
+    <h2 id="report-title"></h2>
+    <ul id="checks" class="checks"></ul>
+    <pre id="report-text" hidden tabindex="0"></pre>
+    <div class="row"><button id="report-go" class="main" hidden></button><button id="report-close">Close</button></div>
+  </section>
+
+  <section class="tools">
+    <div>
+      <h2>Gateway</h2>
+      <div class="row"><button data-do="restart">Restart</button><button data-do="start">Start</button><button data-do="stop">Stop</button></div>
+      <button id="dashboard" class="link">Open OpenClaw's dashboard</button>
+    </div>
+    <div>
+      <h2>Backups</h2>
+      <p id="backups" class="dim"></p>
+      <div class="row"><button data-do="backup">Back up now</button><button id="backup-folder" class="link">Open the folder</button></div>
+    </div>
+    <div>
+      <h2>Go back</h2>
+      <p class="dim">Puts an earlier version back, if it can read today's data.</p>
+      <div class="row"><select id="back-to" aria-label="Version to go back to"><option value="">Choose a version</option></select><button id="back" disabled>Check</button></div>
+    </div>
+    <div id="repair-box" hidden>
+      <h2>Unfinished update</h2>
+      <p class="dim">OpenClaw's last update was cut off or has steps left.</p>
+      <button data-do="repair">Finish or repair</button>
+    </div>
+  </section>
+</main>
+<footer>
+  <span id="tool-version" class="dim"></span>
+  <a id="new-tool" hidden target="_blank" rel="noreferrer" href="https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/releases/latest"></a>
+  <a target="_blank" rel="noreferrer" href="https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw">About</a>
+  <a id="donate" target="_blank" rel="noreferrer" href="https://www.paypal.com/donate/?business=XVM2FPJGKNFW6&amp;no_recurring=0&amp;item_name=Thank+you+for+your+support.+This+will+inspire+me+to+continue+working+to+add+more+programs+and+features&amp;currency_code=USD">Donate</a>
+  <button id="quit" class="link">Quit</button>
+  <p class="dim small">Not made, endorsed or supported by the OpenClaw Foundation.</p>
+</footer>
+</body>
+</html>

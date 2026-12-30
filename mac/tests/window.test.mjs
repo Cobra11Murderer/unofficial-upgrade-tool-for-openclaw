@@ -22,7 +22,7 @@ test('only the page that this program opened gets in', async () => {
   assert.equal((await ask('GET', '/?key=wrong', { key: '' })).status, 403);
   assert.equal((await ask('GET', `/?key=${w.key}`, { key: '' })).status, 403, "the page's own key is not for the address");
   const way = new URL(w.url), first = await ask('GET', way.pathname + way.search, { key: '' });
-  assert.equal(first.status, 303); assert.equal(first.headers.location, '/'); assert.match(first.headers['set-cookie'][0], /HttpOnly; SameSite=Strict/);
+  assert.equal(first.status, 303); assert.equal(first.headers.location, '/'); assert.match(first.headers['set-cookie'][0], /HttpOnly; SameSite=Lax/);
   assert.equal((await ask('GET', way.pathname + way.search, { key: '' })).status, 403, 'the address works only once'); assert.equal((await ask('GET', way.pathname + way.search)).status, 200);
   const page = await ask('GET', '/'); assert.equal(page.status, 200); assert.match(page.headers['content-security-policy'], /default-src 'none'/);
   for (const f of ['/app.js', '/style.css', '/icon.png']) assert.equal((await ask('GET', f)).status, 200, f);

@@ -104,7 +104,9 @@ export async function serve({ idleMs = 90000 } = {}) {
       const here = `127.0.0.1:${server.address().port}`;
       if (q.headers.host !== here) return reply(403, { error: 'wrong address' });
       const u = new URL(q.url, `http://${here}`);
-      if (u.pathname === '/' && tickets.delete(u.searchParams.get('key'))) return reply(303, '', 'text/plain', { Location: '/', 'Set-Cookie': `ocut=${key}; HttpOnly; SameSite=Strict; Path=/` });
+      // Lax, not Strict: with that, a browser that opens the page in place of another site's leaves the cookie out right
+      // here. Nothing is lost by it, since only a request with this page's own address as its origin changes anything.
+      if (u.pathname === '/' && tickets.delete(u.searchParams.get('key'))) return reply(303, '', 'text/plain', { Location: '/', 'Set-Cookie': `ocut=${key}; HttpOnly; SameSite=Lax; Path=/` });
       if (!same(/(?:^|;\s*)ocut=([0-9a-f]+)/.exec(q.headers.cookie ?? '')?.[1])) return reply(403, 'This window is closed. Open the Upgrade Tool for OpenClaw again.', 'text/plain');
       if (q.method === 'GET' && pages[u.pathname]) { const [f, type] = pages[u.pathname]; return reply(200, fs.readFileSync(path.join(ui, f)), type); }
       if (q.method === 'GET' && u.pathname === '/api/hello') return reply(200, { tool: 'openclaw-upgrade-tool', version, pages: watchers.size });

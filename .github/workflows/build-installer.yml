@@ -124,7 +124,11 @@ jobs:
   mac:
     # The version for macOS (mac/), on a real Mac: its tests, then the app with a real OpenClaw whose gateway is a real
     # launchd service. A job of its own, so that trouble with GitHub's Macs doesn't hold up the Windows installer.
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, macos-26-intel]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:
       - name: Check out repo
@@ -169,7 +173,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: mac-screen
+          name: mac-screen-${{ matrix.os }}
           path: dist/*.png
           if-no-files-found: ignore
 

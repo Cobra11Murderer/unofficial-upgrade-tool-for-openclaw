@@ -21,7 +21,7 @@ try {
   await call('POST', `${s}/window/rect`, { width: 900, height: 740 });
   await call('POST', `${s}/url`, { url: `http://127.0.0.1:${plain.address().port}/` }); await look('simple page');
   await call('POST', `${s}/url`, { url: 'https://example.com/' }); await look('example.com');
-  await call('POST', `${s}/url`, { url: w.url }); const drawn = await look('the window'); await look('the window, 10 s later', 10000);
+  await call('POST', `${s}/url`, { url: w.url }); const drawn = await look('the window'); console.log('Opened after another site:', await run('return location.href.replace(/key=.*/, "key") + " | " + document.styleSheets.length + " styles | " + document.body.innerText.slice(0, 150).replace(/\\n/g, " / ")'));
   console.log(await run("return JSON.stringify({ dark: matchMedia('(prefers-color-scheme: dark)').matches, hidden: document.hidden, state: document.visibilityState, paint: performance.getEntriesByType('paint').map(p => p.name + ' ' + Math.round(p.startTime)), rules: document.styleSheets[0].cssRules.length })"));
   await run("window.scrollTo(0, 40)"); await look('after scrolling'); await run("window.scrollTo(0, 0)");
   await run("document.styleSheets[0].disabled = true"); await look('without its styles'); await run("document.styleSheets[0].disabled = false"); await look('with its styles again');

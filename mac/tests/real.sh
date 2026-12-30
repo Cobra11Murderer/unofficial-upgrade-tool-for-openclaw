@@ -28,13 +28,26 @@ if [ "$(uname -s)" = Darwin ]; then
   say "The app"
   sh "$here/build.sh" "$here/../dist"
   mkdir -p "$HOME/Applications"; ditto -x -k "$(ls "$here"/../dist/OpenClawUpgradeTool-mac-*.zip)" "$HOME/Applications"
-  open "$HOME/Applications/Upgrade Tool for OpenClaw.app"
+  # "open" hands the environment on to the app, and here the browser is to open.
+  env -u OCUT_NO_BROWSER open "$HOME/Applications/Upgrade Tool for OpenClaw.app"
   window="$HOME/Library/Application Support/OpenClaw Upgrade Tool/window.json"
   for _ in $(seq 1 60); do [ -s "$window" ] && break; sleep 1; done
   [ -s "$window" ] || fail "the app didn't open its window"
-  sleep 20; mkdir -p "$here/../dist"; screencapture -x "$here/../dist/mac-screen.png" || echo "No picture of the screen."
+  cat > /tmp/ocut-pages.mjs <<'JS'
+import fs from 'node:fs';
+const w = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
+for (let i = 0; i < 90; i++) {
+  const h = await (await fetch(`http://127.0.0.1:${w.port}/api/hello`, { headers: { Cookie: `ocut=${w.key}` } })).json();
+  if (h.pages > 0) { console.log(`The page is open in the browser (after ${i} s).`); process.exit(0); }
+  await new Promise(r => setTimeout(r, 1000));
+}
+process.exit(1);
+JS
+  shown=yes; node /tmp/ocut-pages.mjs "$window" || shown=no
+  sleep 8; screencapture -x "$here/../dist/mac-screen.png" || echo "No picture of the screen."
+  [ $shown = yes ] || fail "the page didn't open in the browser"
   node -e 'const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")), at = `http://127.0.0.1:${w.port}`, headers = { Cookie: `ocut=${w.key}`, Origin: at, "Content-Type": "application/json" };
-    fetch(`${at}/api/hello`, { headers }).then(r => r.json()).then(async h => { console.log("The window answers:", h.tool, h.version, "- open in the browser:", h.pages); const c = await (await fetch(`${at}/api/check`, { method: "POST", headers, body: "{}" })).json(); console.log(c.checks.map(x => `${x.level}  ${x.text}`).join("\n")); await fetch(`${at}/api/quit`, { method: "POST", headers, body: "{}" }); if (!c.checks.length || c.checks.some(x => x.level === "stop")) process.exit(1); }).catch(e => { console.error(e); process.exit(1); })' "$window" || fail "the window's check"
+    fetch(`${at}/api/hello`, { headers }).then(r => r.json()).then(async h => { console.log("The window answers:", h.tool, h.version); const c = await (await fetch(`${at}/api/check`, { method: "POST", headers, body: "{}" })).json(); console.log(c.checks.map(x => `${x.level}  ${x.text}`).join("\n")); await fetch(`${at}/api/quit`, { method: "POST", headers, body: "{}" }); if (!c.checks.length || c.checks.some(x => x.level === "stop")) process.exit(1); }).catch(e => { console.error(e); process.exit(1); })' "$window" || fail "the window's check"
 fi
 
 say "Check"; tool check || fail "the check found something that speaks against it"

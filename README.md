@@ -47,7 +47,7 @@ The version for macOS is a program of its own (in [`mac/`](mac)), because on a M
 curl -fsSL https://raw.githubusercontent.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/master/mac/install.sh | sh
 ```
 
-That downloads the newest release, compares its checksum with GitHub's, and puts **Upgrade Tool for OpenClaw** into Applications. The app isn't signed with an Apple developer certificate. If you download the zip with a browser instead, macOS refuses to open it the first time: allow it under System Settings > Privacy & Security > **Open Anyway**.
+That downloads the newest release, compares its checksum with GitHub's, and puts **Upgrade Tool for OpenClaw** into Applications. The app isn't signed with an Apple developer certificate. If you download the zip with a browser instead, macOS refuses to open it the first time: click **Done** there (not **Move to Trash**, which macOS suggests), then allow it under System Settings > Privacy & Security > **Open Anyway**.
 
 The window opens in your browser. It's a page that the tool serves on your Mac only, and other web pages and other users can't use it. Closing it during an upgrade doesn't stop the upgrade. Everything also works in Terminal:
 
@@ -72,7 +72,7 @@ node mac/openclaw-upgrade-tool.mjs status    # also: check, upgrade, back, backu
 | `gateway-watchdog.ps1` | The optional Gateway Watchdog itself — see below. Installed to `%USERPROFILE%\.openclaw` (not `{app}`), so it keeps running independently of this tool's own install/uninstall. |
 | `install-watchdog-task.ps1` / `uninstall-watchdog-task.ps1` | Register/unregister the "OpenClaw Gateway Watchdog" Scheduled Task — run automatically by the installer/uninstaller (and by **Quick setup** or **Diagnose & Fix** if the watchdog was skipped at install time), not meant to be run by hand. A copy of the watchdog is kept in the install folder for that. |
 | `openclaw-backup.ps1` | Makes, tests and copies backups (see Backups below). Installed next to the watchdog in `%USERPROFILE%\.openclaw`; the watchdog starts it when a backup is due, and the tool's Backups window runs it on demand. |
-| `mac/` | The version for macOS: `openclaw-upgrade-tool.mjs` and `lib/` (Node.js, without other packages), `ui/` (the window), `app/` and `build.sh` (the app), `install.sh`, and its tests. `tests/real.sh` upgrades a real OpenClaw on GitHub's Mac and goes back. |
+| `mac/` | The version for macOS: `openclaw-upgrade-tool.mjs` and `lib/` (Node.js, without other packages), `ui/` (the window), `app/` and `build.sh` (the app), `install.sh`, and its tests. `tests/real.sh` upgrades a real OpenClaw on GitHub's Mac and goes back; `tests/installed.sh` tries the install command there. |
 | `packaging/winget.ps1` | Writes the winget package files for a published release. |
 | `tests/check-syntax.ps1` | Parses every script, including the ones kept as text inside `upgrade-gui.ps1` for background jobs. |
 | `tests/run-tests.ps1` | Runs every `tests/*.test.ps1` under Windows PowerShell and PowerShell 7: the watchdog, backups, restore, upgrades, installing OpenClaw, Node.js updates, the health check, doctor's notes, scheduled jobs, OpenClaw's settings and their history, themes, bugs that people have reported to OpenClaw, and every window (on a hidden desktop, also at the size of a small laptop screen), against stand-ins for OpenClaw, npm, GitHub and Discord. Runs a few files at a time (`-Jobs`), at low priority. Needs Node.js 22.5+; doesn't touch your OpenClaw. |

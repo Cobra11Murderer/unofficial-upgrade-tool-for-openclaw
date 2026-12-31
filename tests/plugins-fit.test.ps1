@@ -31,7 +31,7 @@ Invoke-Tests {
     Remove-Item $dir -Recurse -Force; New-Plugin 'discord-1__g-y' '2026.12.17' '>=2026.12.17'
     $o = Upgrade '2026.12.16'; $p = @(Get-OwnPlugins)
     Check 'going back gets the matching one' ($o -match '__RESULT__:OK' -and $o -match 'The Discord plugin \(2026\.12\.17\) needs OpenClaw 2026\.12\.17 or newer, so OpenClaw 2026\.12\.16 would leave it out' -and $o -match 'Discord 2026\.12\.16 is in place' -and $p[0].Version -eq '2026.12.16' -and $o -notmatch 'ERROR') $o
-    Check 'just that one, while the gateway is off, and the gateway runs again' ((Asked) -join '|' -eq 'plugins update discord --accept-capabilities --acknowledge-install-policy-warning' -and $o -match '(?s)Doctor: nothing to do.*Updated discord.*Starting scheduled task' -and (Up)) ((Asked) -join '|')
+    Check 'just that one, while the gateway is off, and the gateway runs again' ((Asked) -join '|' -eq 'plugins update discord --accept-capabilities --acknowledge-install-policy-warning' -and $o -match '(?s)Doctor: nothing to do.*Updated discord.*Starting scheduled task' -and (Up)) "$((Asked) -join '|') / running: $(Up) / $o"
     Check 'without the lines nobody can act on, and with its time' ($o -notmatch 'Plugin runtime compatibility' -and $o -match 'Where the time went') $o
 
     $o = Upgrade '2026.12.17'; Remove-Item $dir -Recurse -Force; New-Plugin 'discord-1__g-z' '2026.12.17' '>=2026.12.17'; Remove-Item "$h\plugins-args.txt"

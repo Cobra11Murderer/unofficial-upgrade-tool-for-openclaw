@@ -136,7 +136,7 @@ Add-Type -AssemblyName System.Drawing
 Log "Assemblies loaded"
 
 # --- Build the window -------------------------------------------------------------------
-$toolVersion = "1.27.0"
+$toolVersion = "1.27.1"
 
 # Themes. Every color in this tool has a role, and a theme says what each role looks like, in light and in dark. Within one
 # theme no two roles share a color: that's how a window that is open can change over (Update-WindowColors). tests\themes.test.ps1
@@ -1417,6 +1417,51 @@ function Get-FreezeName([string]$Code) {
 '@
 . ([scriptblock]::Create($freezeSrc))
 
+# Scheduled tasks: finding and deleting one by its name. The same functions as in the watchdog script.
+$taskSrc = @'
+# Get-ScheduledTask and Unregister-ScheduledTask ask Windows for every task there is, and pick theirs from those. That
+# takes 1.5 seconds a call here, and when any program deletes any task meanwhile, they say that the wanted one doesn't
+# exist (tried: 286 of 298 calls). Asking Task Scheduler itself for the one takes 0.02 and doesn't have that trouble. The
+# others (Enable-, Start-, Set-ScheduledTask...) go straight to their task.
+$script:taskFolder = $null
+# $null if there's no such task, or if Task Scheduler doesn't answer. With -Stop an error instead, which has the category
+# ObjectNotFound only if there's no such task. State is the same word Get-ScheduledTask uses.
+function Get-TaskQuick([string]$Name, [switch]$Stop) {
+    $why = ''
+    foreach ($try in 1, 2) {
+        try {
+            if (-not $script:taskFolder) { $s = New-Object -ComObject Schedule.Service; $s.Connect(); $script:taskFolder = $s.GetFolder('\') }
+            $t = $script:taskFolder.GetTask($Name); $d = $t.Definition; $a = $(if ($d.Actions.Count) { $d.Actions.Item(1) })
+            return [pscustomobject]@{ Name = $Name; State = @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')[[int]$t.State]; Enabled = [bool]$t.Enabled; Priority = [int]$d.Settings.Priority; Execute = "$($a.Path)"; Arguments = "$($a.Arguments)"; LastRunTime = $t.LastRunTime; LastTaskResult = $t.LastTaskResult }
+        } catch {
+            $script:taskFolder = $null; $e = $_.Exception.GetBaseException(); $why = $e.Message
+            if ($e.HResult -eq -2147024894) {   # no such task
+                if (-not $Stop) { return $null }
+                throw (New-Object System.Management.Automation.ErrorRecord((New-Object System.IO.FileNotFoundException("there's no scheduled task '$Name'")), 'NoSuchTask', 'ObjectNotFound', $Name))
+            }
+        }   # otherwise Task Scheduler has restarted since: once more
+    }
+    if ($Stop) { throw "Task Scheduler doesn't answer: $why" }
+    $null
+}
+function Get-TaskNames([string]$Like) {
+    try { $s = New-Object -ComObject Schedule.Service; $s.Connect(); foreach ($t in $s.GetFolder('\').GetTasks(1)) { if ($t.Name -like $Like) { $t.Name } } } catch {}
+}
+# One that isn't there is fine; an error if it couldn't be deleted.
+function Remove-TaskQuick([string]$Name) {
+    try { $s = New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetFolder('\').DeleteTask($Name, 0) }
+    catch { if ($_.Exception.GetBaseException().HResult -ne -2147024894) { throw } }
+}
+# The task as an object for Set-ScheduledTask. Only Get-ScheduledTask makes those, so when it trips over another task
+# that was just deleted, it's asked again.
+function Get-TaskObject([string]$Name) {
+    for ($i = 1; ; $i++) {
+        try { return Get-ScheduledTask -TaskName $Name -ErrorAction Stop }
+        catch { if ($i -ge 8 -or "$($_.FullyQualifiedErrorId)" -notlike 'HRESULT 0x80070002*') { throw }; Start-Sleep -Milliseconds 250 }
+    }
+}
+'@
+
 # Windows treats the gateway as a background program, which holds it back in two ways:
 # - On a processor with fast and slow cores (many since 2021), such programs can be kept on the slow
 #   ones, together with every Windows service. Measured here, with the slow ones busy: stand-ins for the
@@ -1425,24 +1470,7 @@ function Get-FreezeName([string]$Code) {
 #   memory priority. OpenClaw asks for normal priority in tasks it creates since 2026.12.16, but one from
 #   before that can stay as it was.
 # "Full speed" lifts both. The watchdog script does it, and does it again after each start.
-$speedSrc = @'
-# Get-ScheduledTask takes 1.5 seconds a call here, because it asks Windows for every task there is; the
-# window stood still for that, two or three times, while it opened. Asking Task Scheduler itself for one
-# task takes 0.02. $null if there's no such task. State is the same word Get-ScheduledTask uses.
-$script:taskFolder = $null
-function Get-TaskQuick([string]$Name) {
-    foreach ($try in 1, 2) {
-        try {
-            if (-not $script:taskFolder) { $s = New-Object -ComObject Schedule.Service; $s.Connect(); $script:taskFolder = $s.GetFolder('\') }
-            $t = $script:taskFolder.GetTask($Name); $d = $t.Definition; $a = $(if ($d.Actions.Count) { $d.Actions.Item(1) })
-            return [pscustomobject]@{ Name = $Name; State = @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')[[int]$t.State]; Priority = [int]$d.Settings.Priority; Execute = "$($a.Path)"; Arguments = "$($a.Arguments)" }
-        } catch {
-            $script:taskFolder = $null
-            if ($_.Exception.GetBaseException().HResult -eq -2147024894) { return $null }   # no such task
-        }   # otherwise Task Scheduler has restarted since: once more
-    }
-    $null
-}
+$speedSrc = $taskSrc + @'
 if (-not ('OCTool.Speed' -as [type])) { Add-Type -TypeDefinition @"
 using System; using System.Collections.Concurrent; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text.RegularExpressions; using System.Threading;
 namespace OCTool {
@@ -2626,7 +2654,7 @@ $r = Stop-GatewayLockHolder $ExpectedPid
 "__STOP__:$r"
 if ($r -like 'stopped*') {
     try {
-        $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+        $t = Get-TaskQuick $TaskName -Stop
         if ($t.State -eq 'Disabled') { Enable-ScheduledTask -TaskName $TaskName | Out-Null }
         if ($t.State -ne 'Running') { Start-ScheduledTask -TaskName $TaskName; "__START__:started task '$TaskName'" }
         else { "__START__:task '$TaskName' already running -- its gateway can take the lock now" }
@@ -2674,7 +2702,7 @@ function Update-WatchdogButton {
 
 $btnToggleWatchdog.Add_Click({
     try {
-        $t = Get-ScheduledTask -TaskName "OpenClaw Gateway Watchdog" -ErrorAction Stop
+        $t = Get-TaskQuick "OpenClaw Gateway Watchdog" -Stop
         if ($t.State -eq "Disabled") {
             Enable-ScheduledTask -TaskName "OpenClaw Gateway Watchdog" | Out-Null
             Append-Log "[$(Get-Date -Format 'HH:mm:ss')] Watchdog task manually re-enabled."
@@ -2771,7 +2799,7 @@ $statusTimer.Start()
 # the gateway itself runs dist\index.js and is never matched. Anything descended from this
 # process (version checks, the portal lookup, the job's own commands) is excluded. Defined once
 # as text so both the UI (dot-sourced below) and every job Runspace get the same copy.
-$openClawProcSrc = @'
+$openClawProcSrc = $taskSrc + @'
 # Is this PC overloaded? Its processor use doesn't say: programs in the background share a few slow cores. Here, with
 # 27% of the processor in use, 140 threads were waiting for their turn and programs took up to a minute to start.
 # $null if it isn't, or if it can't be told.
@@ -4319,8 +4347,7 @@ function Get-StartupTaskEnabled {
 }
 function Set-StartupTask([bool]$On) {
     if (-not $On) {
-        try { Unregister-ScheduledTask -TaskName $startupTaskName -Confirm:$false -ErrorAction Stop } catch {}
-        Log "Start with Windows: off"
+        try { Remove-TaskQuick $startupTaskName; Log "Start with Windows: off" } catch { Log "Start with Windows: couldn't be turned off: $($_.Exception.Message)" }
         return
     }
     $user = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
@@ -5097,7 +5124,7 @@ function Invoke-OpenClawCommand([string]$argsLine, [int]$timeoutSec = 300) {
 # a restart of the PC in the middle of an upgrade the watchdog takes over again. An older one is switched off.
 function Suspend-GatewayWatchdog([string]$What = 'a run of the upgrade tool') {
     try {
-        $t = Get-ScheduledTask -TaskName "OpenClaw Gateway Watchdog" -ErrorAction Stop
+        $t = Get-TaskQuick "OpenClaw Gateway Watchdog" -Stop
         if ($t.State -eq "Disabled") { return $false }
         $name = 'Global\OpenClawUpgradeToolAtWork'
         try {
@@ -5554,7 +5581,7 @@ function Get-StepSec([string]$Name) { $s = 0; foreach ($t in $took) { if ($t.Nam
 # The install didn't work out: the version that was there before runs again.
 function Start-OldGateway {
     Out "Starting the gateway again..."
-    try { if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop).State -eq 'Disabled') { Enable-ScheduledTask -TaskName $TaskName | Out-Null }; Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Out "  Start-ScheduledTask reported: $($_.Exception.Message)" }
+    try { if ((Get-TaskQuick $TaskName -Stop).State -eq 'Disabled') { Enable-ScheduledTask -TaskName $TaskName | Out-Null }; Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Out "  Start-ScheduledTask reported: $($_.Exception.Message)" }
     Wait-GatewayPort 300 2700 $StopOthers
     Out $(if ($script:GatewayUp) { "  It's running again." } else { "  It didn't come up. The watchdog keeps trying." })
 }
@@ -5753,7 +5780,7 @@ if ($why) { Out "  This changed the databases: OpenClaw $wasVersion can't read t
 
 Out "Checking the Scheduled Task wasn't left disabled..."
 try {
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    $task = Get-TaskQuick $TaskName -Stop
     if ($task.State -eq "Disabled") {
         Out "  Task was left Disabled by doctor -- re-enabling."
         Enable-ScheduledTask -TaskName $TaskName | Out-Null
@@ -5892,7 +5919,7 @@ $r = $script:PatientResult
 
 Out "Checking the Scheduled Task wasn't left disabled..."
 try {
-    $task = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    $task = Get-TaskQuick $TaskName -Stop
     if ($task.State -eq "Disabled") {
         Out "  Task was left Disabled by doctor -- re-enabling."
         Enable-ScheduledTask -TaskName $TaskName | Out-Null
@@ -6285,14 +6312,14 @@ $lastBackup = Get-ChildItem $BackupDir -File -ErrorAction SilentlyContinue | Sor
 if ($lastBackup) { "  --  last backup: {0:N0} MB, {1}" -f ($lastBackup.Length / 1MB), $lastBackup.LastWriteTime.ToString('MMM d h:mm tt') }
 
 try {
-    $t = Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop
+    $t = Get-TaskQuick $TaskName -Stop
     if ($t.State -eq 'Disabled') { "  --  task '$TaskName' is Disabled -- the run re-enables it before starting the gateway" }
     else { "  ok  task '$TaskName' exists ($($t.State))" }
 } catch { Warn "scheduled task '$TaskName' not found -- the gateway can't be restarted at the end" }
 # Windows restarts by itself for updates outside its active hours, so at night: when overnight upgrades run.
 if (Test-Path -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') { Warn "Windows is waiting to restart for an update, and may do that by itself in the middle of this run -- restart the PC first" }
 try {
-    $w = Get-ScheduledTask -TaskName 'OpenClaw Gateway Watchdog' -ErrorAction Stop
+    $w = Get-TaskQuick 'OpenClaw Gateway Watchdog' -Stop
     "  --  watchdog task: $($w.State)$(if ($w.State -ne 'Disabled') { ' (paused during the run, resumed after)' })"
 } catch {}
 
@@ -6878,7 +6905,7 @@ if ($cut -and $cut.what -and ((Get-Date) - [datetime]$cut.at).TotalDays -lt 14) 
 }
 
 # --- Gateway task, port, lock and process -----------------------------------------------------
-$gt = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
+$gt = Get-TaskQuick $TaskName
 $up = Test-Port 18789
 if (-not $gt) {
     New-DiagResult 'gwtask' 'FAIL' 'Gateway task' "There's no '$TaskName' scheduled task." "On Windows the OpenClaw gateway runs as a scheduled task, which OpenClaw makes itself (openclaw gateway install). The window behind the button shows what is still missing." 'ui-install-openclaw' 'Set It Up...'
@@ -6895,9 +6922,9 @@ if ($gn -and -not (Test-Path -LiteralPath $gn)) {
     New-DiagResult 'gwnode' 'WARN' 'Gateway start' "The gateway is set to use a Node.js that won't stay." "Its start file (~\.openclaw\gateway.cmd) names $gn. $(if ($gn -match '\\bun-node-') { "That is Bun's stand-in for Node.js, in a temporary folder." } else { 'That is a folder which fnm, a manager of Node.js versions, makes for one terminal window and removes with it.' }) Once it's gone, the gateway doesn't start any more.`r`n`r`n$anew"
 }
 # Of another OpenClaw that was here before, say. One whose program is still there can be meant: a gateway of its own for another profile.
-foreach ($t in @(Get-ScheduledTask -TaskName "$TaskName*" -ErrorAction SilentlyContinue | Where-Object { $_.TaskName -ne $TaskName -and $_.TaskName -notlike '*Watchdog*' -and "$($_.State)" -ne 'Disabled' })) {
-    $gone = @([regex]::Matches([Environment]::ExpandEnvironmentVariables("$(@($t.Actions | ForEach-Object { "$($_.Execute) $($_.Arguments)" }) -join ' ')"), '(?i)[a-z]:\\[^"<>|*?\r\n]+?\.(?:cmd|bat|vbs|ps1|mjs|js|exe)\b') | ForEach-Object { $_.Value } | Where-Object { -not (Test-Path -LiteralPath $_) })[0]
-    if ($gone) { New-DiagResult 'gwleft' 'WARN' 'Leftover task' "A second gateway task, '$($t.TaskName)', starts a program that's gone." "It points to $gone. It's probably from an OpenClaw that was set up differently before, and does nothing but fail.`r`n`r`nTo remove it, in a PowerShell window as administrator:  Unregister-ScheduledTask -TaskName '$($t.TaskName)' -TaskPath '$($t.TaskPath)'" }
+foreach ($t in @(Get-TaskNames "$TaskName*" | Where-Object { $_ -ne $TaskName -and $_ -notlike '*Watchdog*' } | ForEach-Object { Get-TaskQuick $_ } | Where-Object { $_.State -ne 'Disabled' })) {
+    $gone = @([regex]::Matches([Environment]::ExpandEnvironmentVariables("$($t.Execute) $($t.Arguments)"), '(?i)[a-z]:\\[^"<>|*?\r\n]+?\.(?:cmd|bat|vbs|ps1|mjs|js|exe)\b') | ForEach-Object { $_.Value } | Where-Object { -not (Test-Path -LiteralPath $_) })[0]
+    if ($gone) { New-DiagResult 'gwleft' 'WARN' 'Leftover task' "A second gateway task, '$($t.Name)', starts a program that's gone." "It points to $gone. It's probably from an OpenClaw that was set up differently before, and does nothing but fail.`r`n`r`nTo remove it, in a PowerShell window as administrator:  Unregister-ScheduledTask -TaskName '$($t.Name)' -TaskPath '\'" }
 }
 if (Get-ManagedRelease) {
     New-DiagResult 'managed' 'INFO' 'Updates' "OpenClaw's own updater looks after this installation." "The gateway runs a release in $(Get-ManagedRelease). Another version from npm, which is what Upgrade and Rollback here install, wouldn't reach it, so they don't start. Update OpenClaw in a terminal window with:  openclaw update`r`n`r`nThe rest of this tool works as usual."
@@ -6950,7 +6977,7 @@ try {
 } catch {}
 
 # --- Watchdog ---------------------------------------------------------------------------------
-$wt = Get-ScheduledTask -TaskName 'OpenClaw Gateway Watchdog' -ErrorAction SilentlyContinue
+$wt = Get-TaskQuick 'OpenClaw Gateway Watchdog'
 $wdScript = Join-Path $oc 'gateway-watchdog.ps1'
 if (-not $wt) {
     New-DiagResult 'watchdog' 'INFO' 'Watchdog' "The gateway watchdog isn't installed." "The watchdog checks the gateway every 5 minutes and restarts it when it's down or stuck, and says why it went down. Install it from here (it goes in $oc and runs as your user), or run this tool's installer again with 'Install the OpenClaw Gateway Watchdog' ticked." 'ui-install-watchdog' 'Install the watchdog' 
@@ -7021,7 +7048,7 @@ if ($oldFiles) {
 }
 
 # --- Tool settings ----------------------------------------------------------------------------
-$tray = Get-ScheduledTask -TaskName 'OpenClaw Upgrade Tool (tray)' -ErrorAction SilentlyContinue
+$tray = Get-TaskQuick 'OpenClaw Upgrade Tool (tray)'
 if (-not $tray -or "$($tray.State)" -eq 'Disabled') {
     New-DiagResult 'startup' 'INFO' 'Start with Windows' "This tool doesn't start with Windows." 'Overnight upgrades, update notices and the weekly report only happen while the tool is running (it can sit in the tray). Turn on Start with Windows in Settings.' 'ui-settings' 'Open Settings'
 } else {
@@ -8860,12 +8887,12 @@ function Update-WatchdogTaskAction {
         # 7 is what Task Scheduler gives a task by itself: below-normal priority, which the watchdog only gets rid of once
         # its script runs. On a busy PC, starting PowerShell alone took minutes with it (see install-watchdog-task.ps1).
         if ($q.Execute -notmatch 'wscript' -and $q.Priority -eq 7 -and $q.Arguments -match 'gateway-watchdog\.ps1"?\s*$') {
-            $t = Get-ScheduledTask -TaskName $watchdogTaskName -ErrorAction Stop; $t.Settings.Priority = 5
+            $t = Get-TaskObject $watchdogTaskName; $t.Settings.Priority = 5
             Set-ScheduledTask -TaskName $watchdogTaskName -Settings $t.Settings -ErrorAction Stop | Out-Null
             Log "Watchdog task: now starts with normal priority"
         }
         if ($q.Execute -notmatch 'wscript') { return }
-        $t = Get-ScheduledTask -TaskName $watchdogTaskName -ErrorAction Stop
+        $t = Get-TaskObject $watchdogTaskName
         if ("$($t.Actions[0].Execute)" -notmatch 'wscript' -or "$($t.Actions[0].Arguments)" -notmatch '^\s*"?([^"]+\\gateway-watchdog)\.vbs"?\s*$') { return }
         $ps1 = "$($Matches[1]).ps1"
         if (-not (Test-Path -LiteralPath $ps1)) { return }
@@ -9294,7 +9321,7 @@ try {
     $dr = $script:PatientResult
     if (-not $dr.Success) { Out "  (doctor --fix reported exit $($dr.ExitCode) -- see above; starting the gateway anyway)" }
     Repair-Plugins $(if ($ToVersion) { $ToVersion } else { $installed }) | ForEach-Object { Out $_ }
-    try { if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop).State -eq 'Disabled') { Out '  Doctor left the gateway task disabled -- turning it back on.'; Enable-ScheduledTask -TaskName $TaskName | Out-Null } } catch { Out "  Could not check the task: $($_.Exception.Message)" }
+    try { if ((Get-TaskQuick $TaskName -Stop).State -eq 'Disabled') { Out '  Doctor left the gateway task disabled -- turning it back on.'; Enable-ScheduledTask -TaskName $TaskName | Out-Null } } catch { Out "  Could not check the task: $($_.Exception.Message)" }
     Start-GatewayTask $TaskName $offlineFrom
     Out 'Waiting for the gateway to listen on port 18789 (start-ups can take 10-20 minutes)...'
     Wait-GatewayPort 300 2700 $StopOthers
@@ -9336,7 +9363,7 @@ console.log(n);
     # The version that didn't get to run: a kept one stays kept, a downloaded one goes.
     if ($how -eq 'kept' -and (Test-Path -LiteralPath $pkg.Next) -and -not (Test-Path -LiteralPath $pkg.Previous)) { try { Move-Folder $pkg.Next $pkg.Previous } catch {} } elseif ($how -eq 'beside') { Remove-Folder $pkg.Next }
     if (-not $script:undoFailed) { Remove-Tree $stage }
-    try { if ((Get-ScheduledTask -TaskName $TaskName -ErrorAction Stop).State -eq 'Disabled') { Enable-ScheduledTask -TaskName $TaskName | Out-Null } } catch {}
+    try { if ((Get-TaskQuick $TaskName -Stop).State -eq 'Disabled') { Enable-ScheduledTask -TaskName $TaskName | Out-Null } } catch {}
     Out 'Starting the gateway again...'
     try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Out "  Start-ScheduledTask reported: $($_.Exception.Message)" }
     Out '__RESULT__:FAIL'

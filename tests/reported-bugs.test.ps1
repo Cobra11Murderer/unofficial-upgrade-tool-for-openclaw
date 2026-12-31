@@ -43,7 +43,7 @@ Invoke-Tests {
     $x = @(& $row 'gwleft'); Check 'a second gateway task whose program is gone, and not one whose program is there' ($x.Count -eq 1 -and $x[0].Finding -like "*'$task (gone)'*" -and $x[0].Detail -like '*not there\gateway.cmd*') "$(& $show) $($x.Finding)"
     $x = @(& $row 'config'); Check "a check of the settings that didn't work isn't a fault in them" ($x.Count -eq 1 -and $x[0].Status -eq 'WARN' -and $x[0].Finding -like "*couldn't check*") (& $show)
     $x = @(& $row 'blocked'); Check 'a file of its own that Windows blocked, and no others' ($x.Count -eq 1 -and $x[0].Finding -like '*vec0.dll.' -and $x[0].Detail -notmatch 'b\.dll') "$(& $show) $($x.Finding)"
-    $env:FAKE_CONFIG = 'gateway.port: expected a number'; $script:blocked = @(); Unregister-ScheduledTask -TaskName "$task (gone)" -Confirm:$false; & $start $NodeExe; $rows = @(& $diag)
+    $env:FAKE_CONFIG = 'gateway.port: expected a number'; $script:blocked = @(); Remove-TaskQuick "$task (gone)"; & $start $NodeExe; $rows = @(& $diag)
     Check 'real faults in the settings are still shown as such' (@(& $row 'config')[0].Status -eq 'FAIL' -and @(& $row 'config')[0].Detail -match 'expected a number') (& $show)
     Check 'a mistake in the settings leads to Config History' (@(& $row 'config')[0].Fix -eq 'ui-config') "$(@(& $row 'config')[0].Fix)"
     Check 'and none of the others without a reason' (-not (@(& $row 'gwnode') + @(& $row 'gwleft') + @(& $row 'blocked') + @(& $row 'managed'))) (& $show); $env:FAKE_CONFIG = ''

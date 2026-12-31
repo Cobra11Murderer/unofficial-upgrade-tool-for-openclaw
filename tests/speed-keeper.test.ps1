@@ -37,7 +37,7 @@ Invoke-Tests {
     $o = "$(& $ThisHost -NoProfile -ExecutionPolicy Bypass -File $wd -SpeedTest)"; $t = $(try { $o | ConvertFrom-Json } catch {})
     Check 'speed test: measures both ways' ($t -and $t.asIs.work -gt 0 -and $t.full.work -gt 0 -and $t.asIs.fast -ge 0 -and $t.full.fast -ge 50) $o
     Check 'speed test: at full speed at least about as fast' ($t -and $t.full.work -ge 0.7 * $t.asIs.work) $o
-    Check 'speed test: remembered' ((Test-Path $file) -and (Read-Json $file).asIs.work -eq $t.asIs.work); Check 'speed test: leaves no task behind' (-not (Get-ScheduledTask -TaskName 'OpenClaw Upgrade Tool (speed test*' -ErrorAction SilentlyContinue | Where-Object { "$($_.Actions[0].Arguments)".Contains($h) }))
+    Check 'speed test: remembered' ((Test-Path $file) -and (Read-Json $file).asIs.work -eq $t.asIs.work); Check 'speed test: leaves no task behind' (-not (Get-TaskNames 'OpenClaw Upgrade Tool (speed test*' | ForEach-Object { Get-TaskQuick $_ } | Where-Object { $_.Arguments.Contains($h) }))
     $n = [OCTool.Speed]::SlowCores(); $build = "$([Environment]::OSVersion.Version)"; $save = { param($f, $w, $b = $build) Save-Json @{ slow = $n; asIs = @{ fast = $f; work = $w }; full = @{ fast = 100; work = 3000 }; at = '2026-03-08T09:00:00'; build = $b } $file }
     & $save 0 1000; $x = Format-SpeedTest (Get-SpeedTest); Check 'speed test: says it when they are held back' ($x -match 'keeps background programs on the slow cores.*: 0% of.*At full speed it was 100%, and full speed got 3\.0 times as much done') $x
     & $save 98 2900; $x = Format-SpeedTest (Get-SpeedTest); Check 'speed test: and when they are not' ($x -match 'lets background programs use the fast cores.*98%.*about as much') $x

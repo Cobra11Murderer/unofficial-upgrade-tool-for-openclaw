@@ -10,7 +10,7 @@ Invoke-Tests {
         for ($i = 0; $i -lt 900; $i++) { if ((Test-Path "$h\gateway.pid") -and (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 200 }
         $id = [int](Get-Content "$h\gateway.pid"); Set-Content "$dir\gateway.state.lock" "{`"pid`":$id,`"role`":`"gateway`"}"; $id }
     $set = { param($n, $t = $task) $o = & $ThisHost -NoProfile -ExecutionPolicy Bypass -File $script:wd -SetSpeed $n -GatewayTaskName $t; try { $o | ConvertFrom-Json } catch { [pscustomobject]@{ ok = $false; did = @(); failed = @("$o") } } }
-    $taskPrio = { [int](Get-ScheduledTask -TaskName $task).Settings.Priority }
+    $taskPrio = { (Get-TaskQuick $task -Stop).Priority }
 
     $gw = & $boot; Check 'Task Scheduler starts it with low CPU, disk and memory priority' ((& $prio $gw) -eq $low -and (& $taskPrio) -eq 7) (& $prio $gw)
     $r = Invoke-Watchdog $port $task; Check 'left alone unless asked' ((& $prio $gw) -eq $low -and $r.Log -notmatch 'SPEED') $r.Log
@@ -25,7 +25,7 @@ Invoke-Tests {
     $gw = & $boot; Check 'the next start has the priority from the beginning' ((& $prio $gw) -eq '20 2 5 0') (& $prio $gw)
     $r = Invoke-Watchdog $port $task; Check 'and the rest from the next run on' ((& $prio $gw) -eq $normal -and $r.Log -match 'SPEED kept at full') "$(& $prio $gw) $($r.Log)"
 
-    $t = Get-ScheduledTask -TaskName $task; $t.Settings.Priority = 7; Set-ScheduledTask -InputObject $t | Out-Null; $gw = & $boot
+    $t = Get-TaskObject $task; $t.Settings.Priority = 7; Set-ScheduledTask -InputObject $t | Out-Null; $gw = & $boot
     $r = Invoke-Watchdog $port $task; Check 'put back to low by something else: kept at full' ((& $prio $gw) -eq $normal -and (& $taskPrio) -eq 4 -and $r.Log -match 'SPEED kept at full') "$(& $prio $gw) $($r.Log)"
     $r = Invoke-Watchdog $port $task; Check 'and quiet after that' ($r.Log -notmatch 'SPEED') $r.Log
 

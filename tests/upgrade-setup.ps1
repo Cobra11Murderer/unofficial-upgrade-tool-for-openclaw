@@ -16,4 +16,4 @@ foreach ($r in $changes) { if (-not $text.Contains($r[0])) { throw "the upgrade 
 $text = Add-DirectStart $text $h
 # When each line came in is in $script:when (Invoke-Job).
 function Upgrade([string]$To, $Ask = $null, [scriptblock]$On = $null) { Invoke-Job $text @($To, $task, $b, $false, $Ask) $On }
-$watched = { (Get-ScheduledTask -TaskName $dog).State -ne 'Disabled' }
+$watched = { (Get-TaskQuick $dog -Stop).State -ne 'Disabled' }

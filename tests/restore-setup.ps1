@@ -6,7 +6,7 @@ foreach ($f in @{ 'openclaw.json' = '{"made":"LIVE"}'; 'state\openclaw.sqlite' =
 Set-Content "$h\.agents\skills\animate\SKILL.md" 'skill'; Copy-Script 'openclaw-backup.ps1' "$oc\openclaw-backup.ps1"
 New-FakeGateway $h $port $task; New-TestTask $task; New-TestTask $dog; & $NodeExe "$h\start-gateway.js"
 function Wait-Up { for ($i = 0; $i -lt 600; $i++) { if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) { return $true }; Start-Sleep -Milliseconds 200 }; $false }
-if (-not (Wait-Up)) { $i = Get-ScheduledTaskInfo -TaskName $task; throw "the stand-in gateway did not start: task $((Get-ScheduledTask -TaskName $task).State), last run $($i.LastRunTime), result $($i.LastTaskResult), process started: $(Test-Path "$h\gateway.pid")" }
+if (-not (Wait-Up)) { $i = Get-ScheduledTaskInfo -TaskName $task; throw "the stand-in gateway did not start: task $((Get-TaskQuick $task).State), last run $($i.LastRunTime), result $($i.LastTaskResult), process started: $(Test-Path "$h\gateway.pid")" }
 $text = Get-ScriptText 'openClawProcSrc', 'invokeOpenClawCommandSrc', 'packageSwapSrc', 'upgradeHistorySrc', 'channelSrc', 'pluginFitSrc', 'restoreJobScriptText'
 foreach ($r in @(@('$l.Port -eq 18789', "`$l.Port -eq $port"), @('"OpenClaw Gateway Watchdog"', "`"$dog`""), @('Wait-GatewayPort 300 2700', 'Wait-GatewayPort ([int]$env:OCUT_SOFT) ([int]$env:OCUT_HARD)'))) { if (-not $text.Contains($r[0])) { throw "the restore job doesn't contain $($r[0])" }; $text = $text.Replace($r[0], $r[1]) }
 $text = Add-DirectStart $text $h

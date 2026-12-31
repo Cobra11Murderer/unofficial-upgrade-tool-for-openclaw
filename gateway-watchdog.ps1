@@ -196,6 +196,48 @@ public static class OCProbe {
     Move-Item -LiteralPath "$SpeedProbe.part" -Destination $SpeedProbe -Force
     exit 0
 }
+# The same functions as in the upgrade tool.
+# Get-ScheduledTask and Unregister-ScheduledTask ask Windows for every task there is, and pick theirs from those. That
+# takes 1.5 seconds a call here, and when any program deletes any task meanwhile, they say that the wanted one doesn't
+# exist (tried: 286 of 298 calls). Asking Task Scheduler itself for the one takes 0.02 and doesn't have that trouble. The
+# others (Enable-, Start-, Set-ScheduledTask...) go straight to their task.
+$script:taskFolder = $null
+# $null if there's no such task, or if Task Scheduler doesn't answer. With -Stop an error instead, which has the category
+# ObjectNotFound only if there's no such task. State is the same word Get-ScheduledTask uses.
+function Get-TaskQuick([string]$Name, [switch]$Stop) {
+    $why = ''
+    foreach ($try in 1, 2) {
+        try {
+            if (-not $script:taskFolder) { $s = New-Object -ComObject Schedule.Service; $s.Connect(); $script:taskFolder = $s.GetFolder('\') }
+            $t = $script:taskFolder.GetTask($Name); $d = $t.Definition; $a = $(if ($d.Actions.Count) { $d.Actions.Item(1) })
+            return [pscustomobject]@{ Name = $Name; State = @('Unknown', 'Disabled', 'Queued', 'Ready', 'Running')[[int]$t.State]; Enabled = [bool]$t.Enabled; Priority = [int]$d.Settings.Priority; Execute = "$($a.Path)"; Arguments = "$($a.Arguments)"; LastRunTime = $t.LastRunTime; LastTaskResult = $t.LastTaskResult }
+        } catch {
+            $script:taskFolder = $null; $e = $_.Exception.GetBaseException(); $why = $e.Message
+            if ($e.HResult -eq -2147024894) {   # no such task
+                if (-not $Stop) { return $null }
+                throw (New-Object System.Management.Automation.ErrorRecord((New-Object System.IO.FileNotFoundException("there's no scheduled task '$Name'")), 'NoSuchTask', 'ObjectNotFound', $Name))
+            }
+        }   # otherwise Task Scheduler has restarted since: once more
+    }
+    if ($Stop) { throw "Task Scheduler doesn't answer: $why" }
+    $null
+}
+function Get-TaskNames([string]$Like) {
+    try { $s = New-Object -ComObject Schedule.Service; $s.Connect(); foreach ($t in $s.GetFolder('\').GetTasks(1)) { if ($t.Name -like $Like) { $t.Name } } } catch {}
+}
+# One that isn't there is fine; an error if it couldn't be deleted.
+function Remove-TaskQuick([string]$Name) {
+    try { $s = New-Object -ComObject Schedule.Service; $s.Connect(); $s.GetFolder('\').DeleteTask($Name, 0) }
+    catch { if ($_.Exception.GetBaseException().HResult -ne -2147024894) { throw } }
+}
+# The task as an object for Set-ScheduledTask. Only Get-ScheduledTask makes those, so when it trips over another task
+# that was just deleted, it's asked again.
+function Get-TaskObject([string]$Name) {
+    for ($i = 1; ; $i++) {
+        try { return Get-ScheduledTask -TaskName $Name -ErrorAction Stop }
+        catch { if ($i -ge 8 -or "$($_.FullyQualifiedErrorId)" -notlike 'HRESULT 0x80070002*') { throw }; Start-Sleep -Milliseconds 250 }
+    }
+}
 if ($SpeedTest) {
     $name = "OpenClaw Upgrade Tool (speed test $PID)"; $f = Join-Path ([IO.Path]::GetTempPath()) "openclaw-speedtest-$PID.json"; $sys = "$env:SystemRoot\System32"
     try {
@@ -213,7 +255,7 @@ if ($SpeedTest) {
         $r | Add-Member -NotePropertyName build -NotePropertyValue "$([Environment]::OSVersion.Version)"
         $j = ConvertTo-Json $r -Compress; Set-Content -LiteralPath "$env:USERPROFILE\.openclaw\upgrade-tool-speedtest.json" -Value $j -Encoding ASCII; $j
     } catch { "ERROR: $($_.Exception.Message.Trim())" }
-    finally { Unregister-ScheduledTask -TaskName $name -Confirm:$false -ErrorAction SilentlyContinue; Remove-Item -LiteralPath $f, "$f.part" -Force -ErrorAction SilentlyContinue }
+    finally { try { Remove-TaskQuick $name } catch {}; Remove-Item -LiteralPath $f, "$f.part" -Force -ErrorAction SilentlyContinue }
     exit 0
 }
 
@@ -308,7 +350,7 @@ function Get-DownCause($h) {
         if ($d.Free -lt 1GB) { $disk = " The disk is nearly full ({0:N1} GB free)." -f ($d.Free / 1GB) }
     } catch {}
     $task = $null
-    try { $task = Get-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop } catch {
+    try { $task = Get-TaskQuick $GatewayTaskName -Stop } catch {
         # On an overloaded PC the lookup itself can fail: that doesn't mean the task is missing.
         if ("$($_.CategoryInfo.Category)" -eq 'ObjectNotFound') { return & $c 'no-task' "the '$GatewayTaskName' scheduled task is missing.$disk" "Run 'openclaw gateway install' to put it back." }
     }
@@ -343,8 +385,7 @@ function Get-DownCause($h) {
     if ($exe -and -not (Test-Path -LiteralPath $exe)) { return & $c 'node-gone' "the Node.js that it's set to use is gone ($exe).$disk" "Run 'openclaw gateway install --force' in a terminal window: that writes the gateway's start file anew." }
     $last = ''
     try {
-        $i = $task | Get-ScheduledTaskInfo
-        if ($i.LastRunTime -and $i.LastRunTime.Year -gt 2000) { $last = " Its task last ran at {0:HH:mm} (result 0x{1:X})." -f $i.LastRunTime, $i.LastTaskResult }
+        if ($task.LastRunTime -and $task.LastRunTime.Year -gt 2000) { $last = " Its task last ran at {0:HH:mm} (result 0x{1:X})." -f $task.LastRunTime, $task.LastTaskResult }
     } catch {}
     if ($task.State -eq 'Running') {
         return & $c 'launching' "the gateway task is running, but no gateway process has started yet.$last$disk" ''
@@ -390,9 +431,8 @@ function New-GatewaySnapshot([string]$Why, [bool]$Always) {
     $s.Add("== Scheduled tasks ==")
     foreach ($tn in @($GatewayTaskName, 'OpenClaw Gateway Watchdog')) {
         try {
-            $t = Get-ScheduledTask -TaskName $tn -ErrorAction Stop
-            $i = $t | Get-ScheduledTaskInfo
-            $s.Add(("{0}: {1}, last run {2}, last result 0x{3:X}" -f $tn, $t.State, $i.LastRunTime, $i.LastTaskResult))
+            $t = Get-TaskQuick $tn -Stop
+            $s.Add(("{0}: {1}, last run {2}, last result 0x{3:X}" -f $tn, $t.State, $t.LastRunTime, $t.LastTaskResult))
         } catch { $s.Add("${tn}: $($_.Exception.Message)") }
     }
     $s.Add("")
@@ -1772,9 +1812,8 @@ function Set-ProcessSpeed([string]$Speed, [int]$GatewayPid) {
 function Set-GatewaySpeed([string]$Speed, [int]$GatewayPid) {
     $did = @(); $bad = @(); $full = $Speed -eq 'Full'; $level = $(if ($full) { 4 } else { 7 })
     try {
-        $t = Get-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop
-        if ([int]$t.Settings.Priority -ne $level) {
-            $t.Settings.Priority = $level
+        if ((Get-TaskQuick $GatewayTaskName -Stop).Priority -ne $level) {
+            $t = Get-TaskObject $GatewayTaskName; $t.Settings.Priority = $level
             Set-ScheduledTask -InputObject $t -ErrorAction Stop | Out-Null
             $did += "the '$GatewayTaskName' task now starts it at $(if ($full) { 'normal' } else { 'below-normal' }) priority"
         }
@@ -2246,7 +2285,7 @@ Update-GatewaySpeed
 function Test-NoGatewayYet {
     foreach ($n in 'downSince', 'installedVersion', 'nodeVersion') { if ($state.PSObject.Properties[$n] -and $state.$n) { return $false } }
     if ((Test-Path -LiteralPath "$env:USERPROFILE\.openclaw\gateway.cmd") -or (Get-GatewayPid) -or (Test-PortListening)) { return $false }
-    try { [void](Get-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop); $false } catch { "$($_.CategoryInfo.Category)" -eq 'ObjectNotFound' }
+    try { [void](Get-TaskQuick $GatewayTaskName -Stop); $false } catch { "$($_.CategoryInfo.Category)" -eq 'ObjectNotFound' }
 }
 function Test-Gateway([int]$Sec) { try { (Invoke-WebRequest -Uri $gatewayUrl -UseBasicParsing -TimeoutSec $Sec).StatusCode -eq 200 } catch { $false } }
 $probeAt = [Diagnostics.Stopwatch]::StartNew()
@@ -2424,7 +2463,7 @@ if ($up) {
                     $msg = "The gateway had been struggling for {0} min (frozen {1:N0} s of the last 10 min), so the watchdog restarted it before it fell over." -f ([int]$state.heavyRuns * 5), $st.TotalSec
                     Write-Log ("PREEMPT: stopped {0} -- struggling {1} min, frozen {2:N0} s of the last 10 min, running {3:N0} min. Snapshot: {4}" -f $h.Text, ([int]$state.heavyRuns * 5), $st.TotalSec, $aliveMin, $snap)
                     try {
-                        if ((Get-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop).State -eq 'Running') { Stop-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop }
+                        if ((Get-TaskQuick $GatewayTaskName -Stop).State -eq 'Running') { Stop-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop }
                     } catch { Write-Log "stop gateway task failed: $($_.Exception.Message)" }
                     try { Start-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop; Update-GatewaySpeed 20 $h.Pid } catch { Write-Log "restart invocation failed: $($_.Exception.Message)" }
                     Send-Toast 'OpenClaw gateway restarted early' $msg
@@ -2688,7 +2727,7 @@ if ($up) {
                     Send-Alert 'autofix' 'OpenClaw gateway was stuck -- restarted' ("The gateway process (PID {0}) hadn't answered for {1:N0} min{2}, so the watchdog stopped it and is starting it again." -f $h.Pid, $downMin, $(if ($h.Phase) { " (phase: $($h.Phase))" } else { '' }))
                     # If the gateway task still counts as running, a start request would be ignored.
                     try {
-                        if ((Get-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop).State -eq 'Running') {
+                        if ((Get-TaskQuick $GatewayTaskName -Stop).State -eq 'Running') {
                             Stop-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop
                         }
                     } catch { Write-Log "stop gateway task failed: $($_.Exception.Message)" }

@@ -3,12 +3,12 @@
 Invoke-Tests {
     $h = New-TestHome 'cut-off'; $port = 18934; $lock = "Global\OCUT-work-$PID"; $dog = "OCUT cut-off watchdog $PID"; New-TestTask $dog; $file = "$h\.openclaw\upgrade-tool-at-work.json"
     Initialize-Watchdog @{ 'Global\OpenClawUpgradeToolAtWork' = $lock }; [void](Start-Server 18933 $script:posts); Set-Webhook 18933
-    $job = (Get-ScriptText 'invokeOpenClawCommandSrc').Replace('"OpenClaw Gateway Watchdog"', "`"$dog`"").Replace('Global\OpenClawUpgradeToolAtWork', $lock)
+    $job = (Get-ScriptText 'openClawProcSrc', 'invokeOpenClawCommandSrc').Replace('"OpenClaw Gateway Watchdog"', "`"$dog`"").Replace('Global\OpenClawUpgradeToolAtWork', $lock)
     # The tool, as a program of its own: it pauses the watchdog, and carries on when it's told to.
     Set-Content "$h\tool.ps1" ($job + "`r`n`$x = Suspend-GatewayWatchdog 'the switch to OpenClaw 2026.12.20'; Set-Content '$h\ready.txt' `$x; while (-not (Test-Path '$h\go.txt')) { Start-Sleep -Milliseconds 200 }; Resume-GatewayWatchdog; Set-Content '$h\done.txt' 1")
     function Wait-File([string]$Name) { for ($i = 0; $i -lt 300; $i++) { if (Test-Path "$h\$Name") { Start-Sleep -Milliseconds 100; return "$(Get-Content "$h\$Name")" }; Start-Sleep -Milliseconds 200 }; "no $Name" }
     function Start-Tool { Remove-Item "$h\ready.txt", "$h\go.txt", "$h\done.txt" -ErrorAction SilentlyContinue; $p = Start-Process $ThisHost -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$h\tool.ps1`"" -PassThru -WindowStyle Hidden; Add-Proc $p; $script:said = Wait-File 'ready.txt'; $p }
-    $on = { (Get-ScheduledTask -TaskName $dog).State -ne 'Disabled' }
+    $on = { (Get-TaskQuick $dog -Stop).State -ne 'Disabled' }
 
     Set-WatchdogState @{ lastKnownUp = $false; downSince = (Get-Date).AddMinutes(-6).ToString('o') }
     $p = Start-Tool; $r = Invoke-Watchdog $port; Check 'while the tool is at work: waits, and stays switched on' ($script:said -eq 'True' -and (Test-Path $file) -and (& $on) -and -not $r.Log -and -not $r.Posts) "$($script:said) / $($r.Log)"

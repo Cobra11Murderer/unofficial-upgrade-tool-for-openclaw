@@ -9,6 +9,9 @@ $ThisHost = (Get-Process -Id $PID).Path          # each test runs under Windows 
 $NodeExe = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
 $script:passed = 0; $script:failed = 0; $script:procs = New-Object System.Collections.ArrayList; $script:tasks = @()
 
+# The tool's own way to find and delete a task (Get-TaskQuick, Remove-TaskQuick...). Windows' own fails when a test that
+# runs at the same time deletes one of its tasks.
+. ([scriptblock]::Create([regex]::Match([IO.File]::ReadAllText("$Repo\upgrade-gui.ps1"), '(?s)\n\$taskSrc = @''\r?\n(.*?)\r?\n''@').Groups[1].Value))
 function Check([string]$Name, $Ok, [string]$Detail = '') {
     if ($Ok) { $script:passed++; Write-Host "  ok    $Name" }
     else { $script:failed++; Write-Host "  FAIL  $Name$(if ($Detail) { "  [$Detail]" })"; if ($env:GITHUB_ACTIONS) { Write-Host "::error::$([IO.Path]::GetFileName($MyInvocation.ScriptName)): $Name $Detail" } }
@@ -52,12 +55,16 @@ function Import-Native {
 # The text of variables that hold a script, evaluated in order (one can be built from another).
 function Get-ScriptText([string[]]$Names) {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Repo 'upgrade-gui.ps1'), [ref]$null, [ref]$null)
-    foreach ($n in $Names) {
+    foreach ($n in @('taskSrc') + $Names) {   # that one is part of several others
         $a = $ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($x.Left)" -eq "`$$n" }.GetNewClosure(), $true)
         if (-not $a) { throw "upgrade-gui.ps1 has no `$$n" }
         . ([scriptblock]::Create($a[0].Extent.Text))
     }
-    Get-Variable $Names[-1] -ValueOnly
+    # "Is a gateway running?" (Test-GatewayProcessAlive) counts any Node.js on the PC with such a command line: here only this
+    # test's own, not a stand-in of a test that runs at the same time. Nothing else changes: what the tool leaves alone, stays.
+    $text = Get-Variable $Names[-1] -ValueOnly; $any = "'index\.js`"?\s+gateway' -and `$_.CreationDate"
+    if ("$text".Contains($any)) { $text = $text.Replace($any, "'$([regex]::Escape((Split-Path $Root -Leaf)))\\.*index\.js`"?\s+gateway' -and `$_.CreationDate") }
+    $text
 }
 # Programs that Complete-Tests stops at the end, with a handle kept open until then. Windows gives the number of a program that
 # has ended to one that starts later, maybe in another test, and without the handle that one would be stopped instead.
@@ -213,8 +220,7 @@ function Complete-Tests {
     if ($script:regKey) { Remove-Item -LiteralPath "HKCU:\$script:regKey" -Recurse -Force -ErrorAction SilentlyContinue }
     if ($env:FAKE_GATEWAY_PID -and (Test-Path -LiteralPath $env:FAKE_GATEWAY_PID)) { Stop-FakeGateway }
     foreach ($p in @($script:procs)) { try { if (-not $p.HasExited) { $p.Kill() } } catch {} }
-    # On a busy PC, Windows doesn't always remove one the first time.
-    foreach ($n in $script:tasks) { for ($i = 0; $i -lt 5; $i++) { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue; if (-not (Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue)) { break }; Start-Sleep -Milliseconds 500 } }
+    foreach ($n in $script:tasks) { for ($i = 0; $i -lt 5; $i++) { try { Remove-TaskQuick $n; break } catch { Start-Sleep -Milliseconds 500 } } }
     # A stand-in gateway that was only just starting has no known process number yet; left alone, it
     # keeps its port and the same test under the next PowerShell fails. Its command line names our folder.
     if ($script:tasks) {

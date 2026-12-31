@@ -29,7 +29,9 @@ function Wait-For([scriptblock]$Test, [int]$Seconds) {
     $false
 }
 $taskName = 'OpenClaw Gateway Watchdog'
-function Get-Task([string]$Name) { Get-ScheduledTask -TaskName $Name -ErrorAction SilentlyContinue }
+# The tool's own functions for tasks: Windows' own fail when any program deletes a task at that moment.
+. ([scriptblock]::Create([regex]::Match([IO.File]::ReadAllText("$repo\upgrade-gui.ps1"), '(?s)\n\$taskSrc = @''\r?\n(.*?)\r?\n''@').Groups[1].Value))
+function Get-Task([string]$Name) { try { Get-TaskObject $Name } catch {} }
 
 # The installer runs without administrator rights, but a build machine's account has them. So the
 # task script is also run with them taken away (runas's "basic user" level), under a test name.
@@ -58,7 +60,7 @@ function Test-Unelevated {
         if ($o -eq '0') { Note "the all-users trigger was accepted too (ran as $who), so this machine can't show the difference" }
         else { Check 'the old all-users trigger is refused (control)' ($o -eq '1') "exit $o" }
     } finally {
-        foreach ($n in 'OpenClaw Install Test', 'OpenClaw Install Test (control)') { Unregister-ScheduledTask -TaskName $n -Confirm:$false -ErrorAction SilentlyContinue }
+        foreach ($n in 'OpenClaw Install Test', 'OpenClaw Install Test (control)') { try { Remove-TaskQuick $n } catch {} }
         Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
     }
 }
@@ -159,7 +161,7 @@ else {
     Check 'updated in place: one entry, under the new name' ($p.ExitCode -eq 0 -and $e.Count -eq 1 -and "$($e[0].DisplayName)" -like "$new*" -and "$($e[0].DisplayVersion)" -eq $ver) "$(@($e | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join '; ')"
     Check 'shortcuts under the new name' ((Test-Path "$menu\$new\$new.lnk") -and (Test-Path "$desk\$new.lnk"))
     Check 'none left under the old one' (-not (Test-Path "$menu\OpenClaw Upgrade Tool") -and -not (Test-Path "$desk\OpenClaw Upgrade.lnk"))
-    Check 'one watchdog task' (@(Get-ScheduledTask | Where-Object { $_.TaskName -like '*Gateway Watchdog*' }).Count -eq 1)
+    Check 'one watchdog task' (@(Get-TaskNames '*Gateway Watchdog*').Count -eq 1)
     Test-Uninstall
     Check 'new shortcuts removed too' (-not (Test-Path "$menu\$new") -and -not (Test-Path "$desk\$new.lnk"))
 }

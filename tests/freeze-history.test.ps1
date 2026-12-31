@@ -36,7 +36,7 @@ Invoke-Tests {
     $p = Get-GatewaySpeedState $task; Check 'running low' ($p.Low -and $p.Process -eq 'BelowNormal' -and $p.Text -match 'background program: it runs at below-normal') $p.Text
     [void][OCWatch.Native]::SetSpeed($srv.Id, 0x20, 2, 5, 0); $p = Get-GatewaySpeedState $task; Check 'normal priority: the slow cores are left, or its next start' ($p.Low -and $p.Text -match $(if ($sc) { "$sc slow cores" } else { 'next start' })) $p.Text
     [void][OCWatch.Native]::SetSpeed($srv.Id, 0x20, 2, 5, 1); $p = Get-GatewaySpeedState $task; Check 'full speed, but its task still low' ($p.Low -and $p.Full -and $p.Text -match 'next start') $p.Text
-    $x = Get-ScheduledTask -TaskName $task; $x.Settings.Priority = 4; Set-ScheduledTask -InputObject $x | Out-Null
+    $x = Get-TaskObject $task; $x.Settings.Priority = 4; Set-ScheduledTask -InputObject $x | Out-Null
     $p = Get-GatewaySpeedState $task; Check 'all fine' (-not $p.Low -and $p.Known) $p.Text
     Save-Json @{ fullSpeed = $true } $prefs; $p = Get-GatewaySpeedState $task; Check 'kept at full speed' (-not $p.Low -and $p.Kept -and $p.Short -eq 'Full speed') $p.Text
     [void][OCWatch.Native]::SetSpeed($srv.Id, 0x4000, 1, 2, 0); $p = Get-GatewaySpeedState $task; Check 'just started: the watchdog is about to' (-not $p.Low -and $p.Text -match 'within 5 minutes') $p.Text

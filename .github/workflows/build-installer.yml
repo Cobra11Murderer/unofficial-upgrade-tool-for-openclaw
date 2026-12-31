@@ -150,6 +150,13 @@ jobs:
           node mac/tests/safari.mjs dist
         timeout-minutes: 5
 
+      - name: The installer to double-click
+        if: ${{ !cancelled() }}
+        run: sh mac/tests/pkg.sh
+        env:
+          THROWAWAY: "yes"
+        timeout-minutes: 8
+
       - name: Upgrade a real OpenClaw, and go back
         # Also when Safari had trouble: this is the more important answer.
         if: ${{ !cancelled() }}
@@ -177,7 +184,9 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: mac-app
-          path: dist/OpenClawUpgradeTool-mac-*.zip
+          path: |
+            dist/OpenClawUpgradeTool-mac-*.zip
+            dist/OpenClawUpgradeTool-Setup-mac-*.pkg
           if-no-files-found: error
 
   mac-release:
@@ -193,4 +202,7 @@ jobs:
       - name: Attach the Mac app to the release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*.zip
+          files: |
+            dist/*.pkg
+            dist/*.zip
+          fail_on_unmatched_files: true

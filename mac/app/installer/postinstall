@@ -1,0 +1,8 @@
+#!/bin/sh
+# Runs as the administrator after the installer has put the app in place ($2 is the folder). The app is to belong to
+# whoever sits at this Mac, as after install.sh: otherwise that script couldn't replace it later.
+app="$2/Upgrade Tool for OpenClaw.app"
+who=$(stat -f %Su /dev/console 2>/dev/null)
+case $who in '' | root | loginwindow | _*) exit 0 ;; esac
+[ -d "$app" ] && chown -R "$who" "$app"
+exit 0

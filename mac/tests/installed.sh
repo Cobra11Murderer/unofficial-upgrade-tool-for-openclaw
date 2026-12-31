@@ -55,4 +55,12 @@ open "/tmp/unpacked/$name" & opening=$!
 sleep 25; picture downloaded
 kill $opening 2>/dev/null || true
 if [ -s "$window" ]; then echo "macOS opened it without a word."; else echo "macOS didn't open it."; fi
+say "The installer to double-click"
+setup=OpenClawUpgradeTool-Setup-mac-$version.pkg
+if curl -fsSL "https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/releases/download/v$version/$setup" -o "/tmp/$setup"; then
+  sudo installer -pkg "/tmp/$setup" -target / || fail "the installer"
+  [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version" ] || fail "the installer has another version"
+  codesign --verify --deep --strict --verbose=2 "$app" || fail "after the installer, the app's signature doesn't fit its files"
+elif [ "$version" = 1.27.0 ] || [ "$version" = 1.27.1 ]; then echo "This release has none yet."
+else fail "the release has no $setup"; fi
 say "Everything worked"

@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<array>
+  <dict>
+    <key>RootRelativeBundlePath</key><string>Upgrade Tool for OpenClaw.app</string>
+    <!-- Otherwise macOS looks for the app anywhere on the disk, and updates a forgotten copy in Downloads instead. -->
+    <key>BundleIsRelocatable</key><false/>
+    <!-- Otherwise going back to an older version does nothing, and says that it worked. -->
+    <key>BundleIsVersionChecked</key><false/>
+    <key>BundleHasStrictIdentifier</key><true/>
+    <key>BundleOverwriteAction</key><string>upgrade</string>
+  </dict>
+</array>
+</plist>

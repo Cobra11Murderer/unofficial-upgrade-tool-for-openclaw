@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+  <title>Upgrade Tool for OpenClaw</title>
+  <welcome file="welcome.html" mime-type="text/html"/>
+  <conclusion file="conclusion.html" mime-type="text/html"/>
+  <!-- Without the architectures, a Mac with an Apple chip can ask for Rosetta first. -->
+  <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+  <domains enable_anywhere="false" enable_currentUserHome="false" enable_localSystem="true"/>
+  <volume-check><allowed-os-versions><os-version min="13.5"/></allowed-os-versions></volume-check>
+  <choices-outline><line choice="app"/></choices-outline>
+  <choice id="app" title="Upgrade Tool for OpenClaw"><pkg-ref id="io.github.cobra11murderer.upgrade-tool-for-openclaw"/></choice>
+  <pkg-ref id="io.github.cobra11murderer.upgrade-tool-for-openclaw" version="@VERSION@">app.pkg</pkg-ref>
+</installer-gui-script>

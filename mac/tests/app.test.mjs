@@ -28,7 +28,7 @@ before(async () => {
 after(() => { if (dir) fs.rmSync(dir, { recursive: true, force: true }); });
 
 const launch = env => run(path.join(mac, 'app', 'launch'), [], { SHELL: '/bin/false', ...env });
-const there = ['/opt/homebrew/bin/node', '/usr/local/bin/node'].some(f => fs.existsSync(f));
+const there = ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node'].some(f => fs.existsSync(f));
 test('the app finds Node.js where the PATH points, else the newest one of a version manager', { skip: skip || (there && 'this computer has Node.js in one of the usual places') }, async () => {
   node(path.join(dir, '.nvm/versions/node/v9.11.2/bin/node'), 'nine', true); node(path.join(dir, '.nvm/versions/node/v24.1.0/bin/node'), 'twentyfour'); node(path.join(dir, '.nvm/versions/node/v26.0.0/bin/node'), 'twentysix');
   let r = await launch(); assert.match(r.out, /^twentysix open/, r.err);
@@ -54,10 +54,23 @@ test('the app is complete', { skip }, async () => {
   const r = await run(path.join(c, 'MacOS/launch'), ['version'], { OCUT_NODE: process.execPath }); assert.equal(r.out.trim(), version, r.err);
 });
 
+// The double-click installer runs this as the administrator. Stand-ins say who sits at the Mac, and who the app is given to.
+test('after the double-click installer, the app belongs to whoever sits at the Mac', { skip }, async () => {
+  const apps = path.join(dir, 'pkg apps'), said = path.join(dir, 'chown.txt'), fakes = path.join(dir, 'fakes'); fs.mkdirSync(path.join(apps, name), { recursive: true }); fs.mkdirSync(fakes);
+  const give = async (who, into = apps) => {
+    fs.rmSync(said, { force: true }); fs.writeFileSync(path.join(fakes, 'stat'), `#!/bin/sh\n${who ? `echo ${who}` : 'exit 1'}\n`, { mode: 0o755 }); fs.writeFileSync(path.join(fakes, 'chown'), `#!/bin/sh\necho "$1|$2|$3" >> "${said}"\n`, { mode: 0o755 });
+    const r = await run(path.join(mac, 'app/installer/postinstall'), ['x.pkg', into, '/'], { PATH: `${fakes}:/usr/bin:/bin` }); assert.equal(r.code, 0, r.err);
+    return fs.existsSync(said) ? fs.readFileSync(said, 'utf8').trim() : '';
+  };
+  assert.equal(await give('anna'), `-R|anna|${path.join(apps, name)}`);
+  for (const nobody of ['root', 'loginwindow', '_mbsetupuser', '']) assert.equal(await give(nobody), '', nobody);
+  assert.equal(await give('anna', path.join(dir, 'nowhere')), '', 'no app, nothing to give');
+});
+
 async function github(digest) {
   const file = path.basename(built), data = fs.readFileSync(built);
   const server = http.createServer((q, a) => q.url.startsWith('/file/') ? a.end(data) : a.end(JSON.stringify({ tag_name: `v${version}`, body: 'Text with {braces}, commas and \\"browser_download_url\\": \\"https://evil.example/OpenClawUpgradeTool-mac-9.9.9.zip\\"',
-    assets: [{ name: 'OpenClawUpgradeToolSetup.exe', digest: `sha256:${'0'.repeat(64)}`, browser_download_url: `${at()}/file/OpenClawUpgradeToolSetup.exe` }, { name: file, uploader: { login: 'x' }, digest, browser_download_url: `${at()}/file/${file}` }] })));
+    assets: [{ name: 'OpenClawUpgradeToolSetup.exe', digest: `sha256:${'0'.repeat(64)}`, browser_download_url: `${at()}/file/OpenClawUpgradeToolSetup.exe` }, { name: `OpenClawUpgradeTool-Setup-mac-${version}.pkg`, digest: `sha256:${'0'.repeat(64)}`, browser_download_url: `${at()}/file/OpenClawUpgradeTool-Setup-mac-${version}.pkg` }, { name: file, uploader: { login: 'x' }, digest, browser_download_url: `${at()}/file/${file}` }] })));
   const at = () => `http://127.0.0.1:${server.address().port}`;
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   return { url: at(), end: () => server.close() };

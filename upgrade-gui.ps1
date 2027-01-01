@@ -136,7 +136,7 @@ Add-Type -AssemblyName System.Drawing
 Log "Assemblies loaded"
 
 # --- Build the window -------------------------------------------------------------------
-$toolVersion = "1.29.0"
+$toolVersion = "1.29.1"
 
 # Themes. Every color in this tool has a role, and a theme says what each role looks like, in light and in dark. Within one
 # theme no two roles share a color: that's how a window that is open can change over (Update-WindowColors). tests\themes.test.ps1

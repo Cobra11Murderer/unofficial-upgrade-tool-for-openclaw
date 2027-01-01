@@ -143,6 +143,23 @@ if ($un) {
 }
 Test-Uninstall
 
+# An update (the installer run again, without options, as the tool does it) renews the watchdog and its backup script.
+# Up to v1.29.0 none ever did: the installer's option for them is unticked at every update.
+$wdFiles = 'gateway-watchdog.ps1', 'openclaw-backup.ps1'
+function Test-NewWatchdog([string]$File) { (Test-Path "$oc\$File") -and (Get-FileHash "$oc\$File").Hash -eq (Get-FileHash (Join-Path $repo $File)).Hash }
+function Test-WatchdogUpdate([string]$Setup) {
+    $update = { (Start-Process $Setup -ArgumentList '/SP-', '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait).ExitCode }
+    Disable-ScheduledTask -TaskName $taskName | Out-Null
+    foreach ($f in $wdFiles) { Set-Content "$oc\$f" '# an old one' -Encoding ASCII }
+    $x = & $update
+    foreach ($f in $wdFiles) { Check "an update renews $f" ($x -eq 0 -and (Test-NewWatchdog $f)) "exit $x" }
+    Check 'a watchdog that was switched off stays off' ("$((Get-Task $taskName).State)" -eq 'Disabled') "$((Get-Task $taskName).State)"
+    foreach ($f in $wdFiles) { Move-Item "$oc\$f" "$oc\$f.aside" -Force }
+    $x = & $update
+    Check "a watchdog that isn't there isn't added" ($x -eq 0 -and -not @($wdFiles | Where-Object { Test-Path "$oc\$_" }).Count) "exit $x"
+    foreach ($f in $wdFiles) { Move-Item "$oc\$f.aside" "$oc\$f" -Force }
+}
+
 # Until v1.18.0 this was called OpenClaw Upgrade Tool. Updating from the last version with that name,
 # the way that version does it, has to replace it, not leave two tools or shortcuts to nothing.
 Write-Host "Updating from v1.17.1, under the old name"
@@ -156,12 +173,15 @@ if ((Get-FileHash $old -Algorithm SHA256).Hash -ne '7BF1445DB647B9DF442D87923526
 else {
     $p = Start-Process $old -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/TASKS="desktopicon,installwatchdog"' -PassThru -Wait
     Check 'v1.17.1 installed, with its shortcuts' ($p.ExitCode -eq 0 -and (Test-Path "$menu\OpenClaw Upgrade Tool\OpenClaw Upgrade.lnk") -and (Test-Path "$desk\OpenClaw Upgrade.lnk")) "exit $($p.ExitCode)"
+    Check 'with its own watchdog (control)' (-not @($wdFiles | Where-Object { Test-NewWatchdog $_ }).Count)
     $p = Start-Process $Installer -ArgumentList '/SP-', '/SILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -PassThru -Wait
     $e = @(Get-Installed)
     Check 'updated in place: one entry, under the new name' ($p.ExitCode -eq 0 -and $e.Count -eq 1 -and "$($e[0].DisplayName)" -like "$new*" -and "$($e[0].DisplayVersion)" -eq $ver) "$(@($e | ForEach-Object { "$($_.DisplayName) $($_.DisplayVersion)" }) -join '; ')"
     Check 'shortcuts under the new name' ((Test-Path "$menu\$new\$new.lnk") -and (Test-Path "$desk\$new.lnk"))
     Check 'none left under the old one' (-not (Test-Path "$menu\OpenClaw Upgrade Tool") -and -not (Test-Path "$desk\OpenClaw Upgrade.lnk"))
     Check 'one watchdog task' (@(Get-TaskNames '*Gateway Watchdog*').Count -eq 1)
+    foreach ($f in $wdFiles) { Check "updated with it: $f" (Test-NewWatchdog $f) }
+    Test-WatchdogUpdate $Installer
     Test-Uninstall
     Check 'new shortcuts removed too' (-not (Test-Path "$menu\$new") -and -not (Test-Path "$desk\$new.lnk"))
 }

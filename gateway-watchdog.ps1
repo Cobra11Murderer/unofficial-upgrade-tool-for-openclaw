@@ -841,6 +841,104 @@ function Get-ReleaseNotesText($rel) {
     }
     $body
 }
+$noteLinkOnly = '^(\[[^\]]+\]\(https?://[^)]+\)[\s,.;]*)+$'
+# Every top-level "- " item, with the headings it sits under. Its indented follow-on lines and any
+# "Technical details" note after it go in More; PR/commit link lines and Thanks lines are dropped.
+function Get-NoteItems([string]$Text) {
+    $Text = [regex]::Replace($Text, '(?s)<!--.*?-->', '')
+    $items = New-Object System.Collections.ArrayList; $pull = 'https://github\.com/openclaw/openclaw/pull/\d+'
+    $heads = @{}; $cur = $null; $top = $null
+    foreach ($l in ($Text -split "`r?`n")) {
+        if ($l -match '^(#{1,6})\s+(.*)$') {
+            $ht = $Matches[2].Trim(); $lvl = $Matches[1].Length
+            if ($ht -match '(?i)^technical details') { continue }
+            $heads[$lvl] = $ht
+            foreach ($k in @($heads.Keys)) { if ($k -gt $lvl) { $heads.Remove($k) } }
+            # A big release tells its highlights in paragraphs, each under a heading of its own.
+            if ($heads.Values -contains 'Highlights' -and $ht -ne 'Highlights') {
+                if ($heads[$lvl - 1] -eq 'Highlights') { $cur = $top = [pscustomobject]@{ Head = (@($heads.Keys | Where-Object { $_ -lt $lvl } | Sort-Object | ForEach-Object { $heads[$_] }) -join ' / '); Text = $ht; More = ''; Link = '' }; [void]$items.Add($cur) }
+                continue
+            }
+            $cur = $top = $null; continue
+        }
+        if ($l -match '^-{3,}\s*$') { $cur = $top = $null; continue }
+        if ("$($heads.Values)" -match '(?i)contribution record|release verification') { continue }   # everyone's work and the checks, no changes
+        if (-not $top -and $l -match '^ ?[-*]\s+(.+)$') {
+            $cur = [pscustomobject]@{ Head = (@($heads.Keys | Sort-Object | ForEach-Object { $heads[$_] }) -join ' / '); Text = $Matches[1].Trim(); More = ''; Link = [regex]::Match($l, $pull).Value }
+            [void]$items.Add($cur); continue
+        }
+        $t = $l.Trim()
+        if ($cur -and -not $cur.Link) { $cur.Link = [regex]::Match($t, $pull).Value }
+        if (-not $cur -or -not $t -or $t -match '^Thanks\b' -or $t -match $noteLinkOnly) { continue }
+        $cur.More += ' ' + $t
+    }
+    $items
+}
+# The words that release notes have for a part, by its id in the settings. Every other id counts as its own word.
+$partWords = @{
+    discord = 'Discord'; telegram = 'Telegram'; whatsapp = 'WhatsApp'; slack = 'Slack'; signal = 'Signal=(?-i:\bSignal\b)'; imessage = 'iMessage'; bluebubbles = 'BlueBubbles'
+    msteams = 'Microsoft Teams=\b(Microsoft|MS) Teams\b'; matrix = 'Matrix=(?-i:\bMatrix\b)'; googlechat = 'Google Chat'; line = 'LINE=(?-i:\bLINE\b)'; irc = 'IRC'; feishu = 'Feishu=\b(Feishu|Lark)\b'; qqbot = 'QQ=\bQQ ?Bot\b|\bQQ\b'
+    anthropic = 'Claude=\b(Claude|Anthropic)\b'; openai = 'OpenAI=\b(OpenAI|ChatGPT)\b|\bGPT-'; codex = 'Codex'; google = 'Gemini=\b(Gemini|Google AI|Vertex)\b'; xai = 'xAI=\b(xAI|Grok)\b'; lmstudio = 'LM Studio'; openrouter = 'OpenRouter'
+    'github-copilot' = 'GitHub Copilot=\bCopilot\b'; 'amazon-bedrock' = 'Bedrock'; moonshot = 'Kimi=\b(Kimi|Moonshot)\b'; zai = 'GLM=\b(Z\.AI|GLM)\b'; vllm = 'vLLM'; duckduckgo = 'DuckDuckGo'; browser = 'Browser=\bbrowser (tool|control|profile|automation)|\bmanaged browser|\bChrome\b'
+}
+$partSame = @{ 'openai-codex' = 'codex'; 'codex-cli' = 'codex'; 'claude-cli' = 'anthropic'; 'anthropic-vertex' = 'anthropic'; 'google-gemini-cli' = 'google'; 'google-vertex' = 'google'; 'google-antigravity' = 'google'; gemini = 'google'; 'lm-studio' = 'lmstudio'
+    moonshotai = 'moonshot'; 'kimi-coding' = 'moonshot'; 'memory-core' = 'memory'; 'memory-lancedb' = 'memory'; 'active-memory' = 'memory' }
+# What of OpenClaw this PC uses, going by the names in its settings (from ConvertTo-SettingList): the channels, plugins
+# and model providers that are on, plus Windows. Names only; no value is ever shown.
+function Get-UsedParts($List) {
+    $ids = New-Object System.Collections.Generic.List[string]; $seen = @{}
+    if ($List) { foreach ($k in $List.Keys) {
+        $v = "$($List[$k])".Trim('"')
+        if ($k -match '^channels\.([^.\[]+)') { if ($Matches[1] -notin 'defaults', 'modelByChannel' -and "$($List["channels.$($Matches[1]).enabled"])" -ne 'false') { $ids.Add($Matches[1]) } }
+        elseif ($k -match '^plugins\.entries\.(.+)\.enabled$') { if ($v -eq 'true') { $ids.Add($Matches[1]) } }
+        elseif ($k -match '^models\.providers\.([^.\[]+)') { $ids.Add($Matches[1]) }
+        elseif ($k -match '^auth\.profiles\..+\.provider$' -and $v -match '^[\w.-]+$') { $ids.Add($v) }
+        elseif ($k -match '(?i)(^|\.)(primary|model|fallbacks?(\[\d+\])?)$' -and $v -match '^([\w.-]+)/') { $ids.Add($Matches[1]) }
+        elseif ($k -eq 'gateway.tailscale.mode' -and $v -ne 'off') { $ids.Add('tailscale') }
+    } }
+    foreach ($id in $ids) {
+        $i = $id.ToLowerInvariant(); if ($partSame[$i]) { $i = $partSame[$i] }; if ($seen[$i]) { continue }; $seen[$i] = $true
+        if ($i -eq 'memory') { [pscustomobject]@{ Name = 'Memory'; Words = ''; Head = 'Memory' }; continue }
+        # Ids that are everyday words would find too much.
+        if ($i -match '^(.{1,3}|core|default|custom|local|main|openclaw|canvas|diagnostics.*)$' -and -not $partWords[$i]) { continue }
+        $w = $partWords[$i]; if (-not $w) { $w = (Get-Culture).TextInfo.ToTitleCase(($i -replace '[-_]', ' ')) + '=\b' + ([regex]::Escape($i) -replace '[-_]', '[-_ ]?') + '\b' }
+        $n, $r = $w -split '=', 2; [pscustomobject]@{ Name = $n; Words = $(if ($r) { $r } else { '\b' + [regex]::Escape($n) + '\b' }); Head = '' }
+    }
+    [pscustomobject]@{ Name = 'Windows'; Words = '(?-i:\bWindows\b)|\bPowerShell\b|\bwin32\b'; Head = 'Windows' }
+}
+# Words that say there may be something to do. No promise: it's what the notes' writers usually say then.
+$newsToDo = "(?i)\bmanually\b|\b(you(['\u2019]ll)? (must|need to|have to|may need|will need)|no longer (supports?|works?|accepts?|reads?|included?))\b|\b(before|after) (you )?(updating|upgrading|you update|you upgrade|the update|the upgrade)\b|\bif you(['\u2019]re| are| were) affected\b|openclaw doctor --fix"
+# One release's changes, each with the parts it's about, whether it mentions something to do, and whether it's about
+# security. What is only for people who write plugins is left out.
+function Get-News([string]$Text, $Parts, [string]$Version) {
+    $plain = { param($t) ($t -replace '\s*\(?\[#\d+\]\([^)]+\)\)?' -replace '\[([^\]]+)\]\(https?://[^)]+\)', '$1' -replace '\*\*').Trim() }
+    foreach ($i in @(Get-NoteItems $Text)) {
+        if ($i.Head -match '(?i)upcoming deprecations') { continue }
+        $t = & $plain $i.Text; $more = & $plain $i.More; $top = $i.Head -match '(^| / )Highlights$'; $in = $(if ($top) { "$t $more" } else { $t })
+        $about = @(foreach ($p in $Parts) { if (($p.Words -and $in -match $p.Words) -or ($p.Head -and $i.Head -match "(^| / )$($p.Head)\b")) { $p.Name } })
+        [pscustomobject]@{ Version = $Version; Head = ($i.Head -split ' / ')[-1]; Text = $t; More = $more; About = $about; Do = "$t $more" -match $newsToDo; Security = $i.Head -match '(?i)(^| / )security'; Top = $top; Link = $i.Link }
+    }
+}
+# The stable releases after $After up to $UpTo, newest first, out of GitHub's list. Without $After: only $UpTo itself.
+function Select-Releases($Rels, [string]$After, [string]$UpTo) {
+    $v = { param($t) if ("$t" -match '\d+\.\d+\.\d+') { [version]$Matches[0] } }; $a = & $v $After; $b = & $v $UpTo
+    @($Rels | Where-Object { $x = & $v $_.tag_name; $x -and -not $_.prerelease -and -not $_.draft -and $x -le $b -and $(if ($a) { $x -gt $a } else { $x -eq $b }) } | Sort-Object { & $v $_.tag_name } -Descending)
+}
+# "11 of the 96 changes are about what you use: Memory (5), Windows (4), Discord (2)". '' if none are.
+function Format-News($News, [int]$Max = 3) {
+    $all = @($News); $mine = @($all | Where-Object { $_.About.Count }); if (-not $mine) { return '' }
+    $g = @($mine | ForEach-Object { $_.About } | Group-Object | Sort-Object @{ e = { $_.Count }; Descending = $true }, Name)
+    "$($mine.Count) of the $($all.Count) changes $(if ($mine.Count -eq 1) { 'is' } else { 'are' }) about what you use: $(@($g | Select-Object -First $Max | ForEach-Object { "$($_.Name) ($($_.Count))" }) -join ', ')$(if ($g.Count -gt $Max) { ' and more' })"
+}
+# For the notice about a new release: "11 of the 96 changes are about what you use: ...", '' if that can't be told quickly.
+function Get-UpdateNews([string]$Installed, [string]$Latest, [int]$MaxSec = 40) {
+    $list = $null; try { $list = ConvertTo-SettingList ([Text.Encoding]::UTF8.GetString((Read-SharedBytes (Get-OpenClawConfigPath)))) } catch {}
+    $parts = @(Get-UsedParts $list); $until = (Get-Date).AddSeconds($MaxSec); $raw = Get-GitHubJson "https://api.github.com/repos/$ghRepo/releases?per_page=30"
+    $rels = @(Select-Releases @($raw | ForEach-Object { $_ }) $Installed $Latest); if (-not $rels -or $rels.Count -gt 12) { return '' }
+    $news = New-Object System.Collections.ArrayList
+    foreach ($r in $rels) { if ((Get-Date) -gt $until) { return '' }; foreach ($n in @(Get-News (Get-ReleaseNotesText $r) $parts "$($r.tag_name)")) { [void]$news.Add($n) } }
+    Format-News $news
+}
 function Set-IssueField($i, [string]$name, $value) { $i | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force }
 function Get-IssueField($i, [string]$name) { if ($i.PSObject.Properties[$name]) { $i.$name } else { $null } }
 # pwsh 7 turns ISO dates in JSON into DateTime, Windows PowerShell leaves them as text.
@@ -1931,18 +2029,25 @@ function Get-LowDiskLimit {
     try { $c = Get-Content -LiteralPath "$env:USERPROFILE\.openclaw\upgrade-tool-watchdog.json" -Raw -ErrorAction Stop | ConvertFrom-Json; if ($null -ne $c.lowDiskGB) { return [math]::Max(0, [int]$c.lowDiskGB) } } catch {}
     10
 }
-function Get-FolderGB([string]$Path) {
-    $sum = 0L
-    if (Test-Path -LiteralPath $Path -PathType Container) { try { foreach ($f in (New-Object IO.DirectoryInfo $Path).EnumerateFiles('*', 'AllDirectories')) { $sum += $f.Length } } catch {} }
-    $sum / 1GB
+# The size of a file, or of a folder with all that's in it. robocopy only lists here: 47,000 files take it 3 seconds. It follows
+# no links, and goes on where a folder can't be read or a path is very long.
+function Get-PathSize([string]$Path) {
+    if ([IO.File]::Exists($Path)) { return ([IO.FileInfo]$Path).Length }
+    if (-not [IO.Directory]::Exists($Path)) { return 0L }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\robocopy.exe", "`"$($Path.TrimEnd('\'))`" `"$env:SystemRoot\no such folder`" /L /E /XJ /BYTES /NFL /NDL /NJH /NP /R:0 /W:0"
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi); $o = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+    # Its summary in any language: folders, files, bytes, each with the total first.
+    $rows = @([regex]::Matches($o, '(?m)^[^\r\n:]*:\s+(\d+)(\s+\d+){5}\s*$')); if ($rows.Count -ge 3) { [long]$rows[2].Groups[1].Value } else { 0L }
 }
+function Get-FolderGB([string]$Path) { (Get-PathSize $Path) / 1GB }
 # What this tool and OpenClaw leave behind that can safely be cleared, biggest first.
 function Get-ClearableSpace {
     $l = @()
-    $l += [pscustomobject]@{ Name = "npm's download cache"; How = 'Clear Cache'; GB = Get-FolderGB "$env:LOCALAPPDATA\npm-cache" }
+    $l += [pscustomobject]@{ Name = "npm's download cache"; How = 'Disk Space'; GB = Get-FolderGB "$env:LOCALAPPDATA\npm-cache" }
     $old = 0.0
     foreach ($d in @(Get-ChildItem -LiteralPath "$env:APPDATA\npm", "$env:APPDATA\npm\node_modules" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\.openclaw(-previous|\.package-backup-|\.update-stage-)' })) { $old += Get-FolderGB $d.FullName }
-    $l += [pscustomobject]@{ Name = 'old copies of OpenClaw'; How = 'Clear Cache'; GB = $old }
+    $l += [pscustomobject]@{ Name = 'old copies of OpenClaw'; How = 'Disk Space'; GB = $old }
     $l += [pscustomobject]@{ Name = 'OpenClaw backups'; How = 'Backups'; GB = Get-FolderGB "$env:USERPROFILE\OpenClawBackups" }
     foreach ($d in @(Get-ChildItem -LiteralPath $env:USERPROFILE -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^(\.openclaw-before-restore-|OpenClawRestore-)' })) { $l += [pscustomobject]@{ Name = "$($d.Name), left by a restore"; How = 'delete it if all is well'; GB = Get-FolderGB $d.FullName } }
     $cmd = "$env:USERPROFILE\.openclaw\gateway.cmd"
@@ -2623,8 +2728,10 @@ if ($up) {
             if ($latest -and $installed -and $latest -ne $installed -and $latest -ne $notified -and
                 ([version]($latest -replace '[^\d.].*$', '')) -gt ([version]($installed -replace '[^\d.].*$', ''))) {
                 Write-Log "UPDATE: OpenClaw $latest is available (installed: $installed$(if ($line -ne 'latest') { ", going with $line" }))."
-                Send-Toast 'OpenClaw update available' "Version $latest is out (you have $installed). Open the upgrade tool to see what's new and install it."
-                Send-Alert 'upgrades' "OpenClaw $latest is out" "You have $installed."
+                $new = ''; try { $new = Get-UpdateNews $installed $latest } catch { Write-Log "couldn't read the release notes: $($_.Exception.Message)" }
+                if ($new) { Write-Log "  $new."; $new = " $new." }
+                Send-Toast 'OpenClaw update available' "Version $latest is out (you have $installed).$new Open the upgrade tool to see what's new and install it."
+                Send-Alert 'upgrades' "OpenClaw $latest is out" "You have $installed.$new"
                 Set-StateValue 'lastNotifiedVersion' $latest
             }
         } catch {

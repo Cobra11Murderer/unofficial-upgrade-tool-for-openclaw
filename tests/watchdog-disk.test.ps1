@@ -1,7 +1,7 @@
 # The low-disk warning.
 . "$PSScriptRoot\lib.ps1"
 Invoke-Tests {
-    Import-Function 'gateway-watchdog.ps1' 'Get-DiskLevel', 'Get-DiskTrend', 'Get-FolderGB', 'Get-ClearableSpace'
+    Import-Function 'gateway-watchdog.ps1' 'Get-DiskLevel', 'Get-DiskTrend', 'Get-PathSize', 'Get-FolderGB', 'Get-ClearableSpace'
     foreach ($c in @(@(30, 10, 0, 0), @(9.9, 10, 0, 1), @(4.3, 10, 1, 1), @(1.9, 10, 1, 2), @(2.5, 10, 2, 2), @(3.5, 10, 2, 1), @(11, 10, 1, 1), @(12.5, 10, 1, 0), @(0.5, 0, 0, 0), @(0.8, 1, 0, 2))) { $g = Get-DiskLevel $c[0] $c[1] $c[2]; Check "$($c[0]) GB free, limit $($c[1]), level before $($c[2]): level $($c[3])" ($g -eq $c[3]) "got $g" }
     $now = [datetime]'2026-01-10 09:00'
     Check 'trend: a week ago' ((Get-DiskTrend @('2026-01-01,40.0', '2026-01-03,29.2', '2026-01-09,6.0') 4.3 $now) -eq '; it was 29 GB a week ago')

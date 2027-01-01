@@ -136,7 +136,7 @@ Add-Type -AssemblyName System.Drawing
 Log "Assemblies loaded"
 
 # --- Build the window -------------------------------------------------------------------
-$toolVersion = "1.29.1"
+$toolVersion = "1.30.0"
 
 # Themes. Every color in this tool has a role, and a theme says what each role looks like, in light and in dark. Within one
 # theme no two roles share a color: that's how a window that is open can change over (Update-WindowColors). tests\themes.test.ps1
@@ -562,10 +562,10 @@ $toolTip.SetToolTip($btnOpenPortal, "Open the gateway's Control UI in your brows
 $btnClearCache = New-Object System.Windows.Forms.Button
 $btnClearCache.Location = New-Object System.Drawing.Point(355, 212)
 $btnClearCache.Size = New-Object System.Drawing.Size(160, 28)
-$btnClearCache.Text = "Cle&ar Cache"
+$btnClearCache.Text = "Disk Sp&ace..."
 $btnClearCache.Enabled = $false
 $form.Controls.Add($btnClearCache)
-$toolTip.SetToolTip($btnClearCache, "npm cache clean --force, plus known-safe OpenClaw leftover files. Never touches live config, sessions, or credentials.")
+$toolTip.SetToolTip($btnClearCache, "What OpenClaw and its updates take up on this PC, and what of it can be cleared. You see what it is before anything goes.")
 
 # Fourth row: troubleshooting. Diagnose & Fix checks for every known trap and offers safe fixes;
 # Upstream Report writes a bug report for OpenClaw with personal details taken out; Plugin Times
@@ -1202,7 +1202,7 @@ function Show-CrashViewer {
     # Purely additive and read-only: copies (never moves or deletes) this month's watchdog log,
     # this tool's own run logs, and every crash bundle into a single timestamped zip on the
     # Desktop, for sharing when asking for help. Deliberately doesn't touch openclaw.json,
-    # credentials, or sessions -- same "never touch live config/secrets" rule as Clear Cache.
+    # credentials, or sessions -- same "never touch live config/secrets" rule as Disk Space.
     $btnExportDiag.Add_Click({
         try {
             Add-Type -AssemblyName System.IO.Compression.FileSystem
@@ -3507,6 +3507,7 @@ function Update-UpdateBanner([string]$curText, [string]$latestText) {
         $lblLatest.ForeColor = $colorGood
         $lblLatest.Font = New-Object System.Drawing.Font($lblLatest.Font, [System.Drawing.FontStyle]::Regular)
         $btnUpgrade.Text = "&Upgrade Now"
+        $linkWhatsNew.Visible = $true   # of the version that's here
     }
 }
 
@@ -5116,7 +5117,10 @@ $miSettings.Add_Click({ try { Show-MainWindow; Show-SettingsDialog } catch { Log
 $trayMenu.Items.Insert($trayMenu.Items.IndexOf($miCheckUpdates) + 1, $miSettings)
 
 $linkWhatsNew.Add_Click({
-    if ($script:latestVersion) { Start-Process "https://github.com/openclaw/openclaw/releases/tag/v$($script:latestVersion)" }
+  try {
+    $have = ConvertTo-PlainVersion $lblCurrent.Text; if (-not $have) { return }
+    if (@(Show-WhatsNew "$have" "$($script:latestVersion)")[-1] -eq $true -and $btnUpgrade.Enabled) { $btnUpgrade.PerformClick() }
+  } catch { Log "WHATS NEW CLICK ERROR: $($_.Exception.Message)" }
 })
 
 $form.Add_Shown({
@@ -5707,7 +5711,7 @@ function Clear-PackageLeftovers($Pkg, [double]$MinFreeGB = 3) {
     $free = (New-Object System.IO.DriveInfo ([IO.Path]::GetPathRoot($Pkg.Prefix))).AvailableFreeSpace / 1GB
     if ($free -lt $MinFreeGB) { Remove-Folder $Pkg.Previous; return "OpenClaw $($Pkg.Version) isn't kept for a quick roll-back: only $('{0:N1}' -f $free) GB is free." }
     $v = Get-PackageVersion "$($Pkg.Previous)\node_modules\openclaw"
-    if ($v) { "OpenClaw $v is kept, so rolling back to it needs no download (0.6 GB; Clear Cache removes it)." }
+    if ($v) { "OpenClaw $v is kept, so rolling back to it needs no download (0.6 GB; Disk Space can clear it)." }
 }
 '@
 
@@ -6154,56 +6158,79 @@ if ($up) {
 }
 '@
 
-# --- Clear Cache script (runs in its own Runspace) -----------------------------------------
-# Runs off the UI thread deliberately: this scans ~\.openclaw recursively, and the hang incident
-# just fixed in this file proved that kind of enumeration can be very slow in practice on this
-# machine. Touches npm's own cache plus a short, specific list of leftover artifact patterns
-# doctor itself already flags as safe cleanup (old *.bak/migration-backup files, retained
-# npm update-runtime dirs, retained package-backup-*.databases snapshot dirs) -- never anything
-# touching live config, sessions, or credentials.
-$clearCacheScriptText = $invokeOpenClawCommandSrc + @'
-function Out($m) { Write-Output $m }
-
-Out "Clearing npm package cache..."
-$npmOut = & npm cache clean --force 2>&1
-$npmOut | ForEach-Object { Out "  $_" }
-Out "  npm cache clean done."
-
-Out "Scanning for known-safe OpenClaw leftover files..."
-$targets = @()
-$targets += Get-ChildItem "$env:USERPROFILE\.openclaw" -Filter "*.bak" -Recurse -File -ErrorAction SilentlyContinue
-$targets += Get-ChildItem "$env:APPDATA\npm\node_modules" -Filter ".openclaw.package-backup-*.databases" -Directory -ErrorAction SilentlyContinue
-$targets += Get-ChildItem "$env:APPDATA\npm" -Filter "openclaw-update-runtime-*" -Directory -ErrorAction SilentlyContinue
-# What OpenClaw's own updater left when it was interrupted: whole copies of old versions, 0.3 to 0.6 GB
-# each. Only those older than a week, so never one it's working with.
-$targets += Get-ChildItem "$env:APPDATA\npm\node_modules" -Directory -Force -ErrorAction SilentlyContinue |
-    Where-Object { $_.Name -match '^\.openclaw\.(package-backup-[\d-]+|update-stage-\w+|shim-backup-\w+)$' -and $_.CreationTime -lt (Get-Date).AddDays(-7) -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) }
-$targets += Get-CutOffBackups "$env:USERPROFILE\OpenClawBackups" ([datetime]::MinValue) ((Get-Date).AddDays(-1))
-# The version before the current one, which this tool keeps for a quick roll-back.
-$targets += Get-ChildItem "$env:APPDATA\npm" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in '.openclaw-next', '.openclaw-previous', '.openclaw-previous-old' }
-
-if ($targets.Count -eq 0) {
-    Out "  Nothing found to clean up."
-} else {
-    $totalMb = [math]::Round((($targets | ForEach-Object {
-        if ($_.PSIsContainer) { (Get-ChildItem $_.FullName -Recurse -File -ErrorAction SilentlyContinue | Measure-Object Length -Sum).Sum }
-        else { $_.Length }
-    } | Measure-Object -Sum).Sum / 1MB), 1)
-    Out "  Found $($targets.Count) item(s), ~$totalMb MB:"
-    foreach ($t in $targets) { Out "    $($t.FullName)" }
-    foreach ($t in $targets) {
-        try {
-            # rd: Remove-Item can't delete a folder with paths over 260 characters in it.
-            if ($t.PSIsContainer) { & cmd.exe /d /c rd /s /q "\\?\$($t.FullName)" 2>$null | Out-Null; if (Test-Path -LiteralPath $t.FullName) { throw 'something is using it' } }
-            else { Remove-Item -LiteralPath $t.FullName -Force -ErrorAction Stop }
-        } catch {
-            Out "  Could not remove $($t.FullName): $($_.Exception.Message)"
-        }
-    }
-    Out "  Cleanup complete."
+# --- Disk Space (runs in its own Runspace) --------------------------------------------------------
+# What can be cleared, what each of it is, and the job that does it. The list is made again by the job, so that only what
+# is still there and still old enough goes. Never anything of OpenClaw's live settings, chats or credentials, nor of the
+# agents' own files. (Until v1.29.1 this was "Clear Cache": it took every *.bak file under .openclaw, which could have been
+# a file of an agent's.)
+$diskSrc = @'
+# The size of a file, or of a folder with all that's in it. robocopy only lists here: 47,000 files take it 3 seconds. It follows
+# no links, and goes on where a folder can't be read or a path is very long.
+function Get-PathSize([string]$Path) {
+    if ([IO.File]::Exists($Path)) { return ([IO.FileInfo]$Path).Length }
+    if (-not [IO.Directory]::Exists($Path)) { return 0L }
+    $psi = New-Object System.Diagnostics.ProcessStartInfo "$env:SystemRoot\System32\robocopy.exe", "`"$($Path.TrimEnd('\'))`" `"$env:SystemRoot\no such folder`" /L /E /XJ /BYTES /NFL /NDL /NJH /NP /R:0 /W:0"
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
+    $p = [System.Diagnostics.Process]::Start($psi); $o = $p.StandardOutput.ReadToEnd(); $p.WaitForExit()
+    # Its summary in any language: folders, files, bytes, each with the total first.
+    $rows = @([regex]::Matches($o, '(?m)^[^\r\n:]*:\s+(\d+)(\s+\d+){5}\s*$')); if ($rows.Count -ge 3) { [long]$rows[2].Groups[1].Value } else { 0L }
 }
+'@
+$diskGroupsSrc = $diskSrc + "`r`n" + @'
+function Get-DiskGroups([string]$BackupDir) {
+    $oc = "$env:USERPROFILE\.openclaw"; $week = (Get-Date).AddDays(-7); $day = (Get-Date).AddDays(-1)
+    $ask = { param([string]$What, [string]$Else) $r = "$(& cmd.exe /d /c "npm $What 2>nul" | Select-Object -Last 1)".Trim(); if ($r -match '^[A-Za-z]:\\[^<>|"?*]+$' -and [IO.Directory]::Exists($r)) { $r } else { $Else } }
+    $npm = & $ask 'prefix -g' "$env:APPDATA\npm"; $cache = & $ask 'config get cache' "$env:LOCALAPPDATA\npm-cache"
+    $dirs = { param([string]$In, [string]$Like, $Before) @(Get-ChildItem -LiteralPath $In -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match $Like -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) -and (-not $Before -or ($_.CreationTime -lt $Before -and $_.LastWriteTime -lt $Before)) } | ForEach-Object { $_.FullName }) }
+    $group = { param([string]$Id, [string]$Name, $Paths, $Tick, [string]$Why) $p = @($Paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) }); if ($p) { [pscustomobject]@{ Id = $Id; Name = $Name; Paths = $p; Tick = $Tick; Why = $Why; Bytes = 0L } } }
 
-Out "__RESULT__:OK"
+    & $group 'npm' "npm's download cache" "$cache\_cacache" $true "What npm has downloaded, for every program on this PC that uses it. npm downloads again what it needs, so the next upgrade takes a little longer."
+    $kept = Get-PackageVersion "$npm\.openclaw-previous\node_modules\openclaw"
+    & $group 'previous' "OpenClaw $(if ($kept) { "$kept, " } else { 'from before the last upgrade, ' })kept for going back" "$npm\.openclaw-previous" $false "With it, a rollback needs no download. Without it, the tool downloads that version again when you roll back."
+    & $group 'updates' "What OpenClaw's own updates left behind" (@(& $dirs "$npm\node_modules" '^\.openclaw\.(package-backup-[\d-]+|update-stage-\w+|shim-backup-\w+)$' $week) + @(& $dirs $npm '^openclaw-update-runtime-' $week) + @(& $dirs $npm '^\.openclaw-(next|previous-old)$' $day)) $true "Whole and half copies of other versions, from updates that were interrupted. Only what is older than a week."
+    # Only copies with a name that OpenClaw gives them, and only where it puts them: an agent can have .bak files of its own.
+    $old = @(foreach ($d in @("$oc\state", "$oc\memory", "$oc\tasks") + @(Get-ChildItem -LiteralPath "$oc\agents" -Directory -Force -ErrorAction SilentlyContinue | ForEach-Object { "$($_.FullName)\agent"; "$($_.FullName)\sessions" })) {
+        Get-ChildItem -LiteralPath $d -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^[\w-]+\.sqlite\.[\w-]+(\.[\w-]+)*\.bak$' -and $_.LastWriteTime -lt $week -and $_.CreationTime -lt $week } | ForEach-Object { $_.FullName }
+    })
+    & $group 'databases' "Old copies of OpenClaw's databases" ($old + @(& $dirs "$npm\node_modules" '^\.openclaw\.package-backup-[\d-]+\.databases$' $week)) $true "OpenClaw copies its databases before it changes their format, and never deletes the copies. They hold your chats as they were then. Those from the last 7 days stay."
+    & $group 'cutoff' "What is left of backups that were cut off" @(Get-CutOffBackups $BackupDir ([datetime]::MinValue) $day | ForEach-Object { $_.FullName }) $true "Half an archive, or a copy of OpenClaw's settings and databases in Windows' temporary folder, with the keys in them. Nothing can be restored from these."
+    & $group 'downloads' "Downloads this tool is done with" @(& $dirs $env:TEMP '^(openclaw-node-v[\d.]+|OpenClawUpgradeTool-update)$' $day) $true "From updates of Node.js and of this tool, in Windows' temporary folder."
+    # Without an OpenClaw in its place, that would be the only data there is.
+    & $group 'aside' "Your OpenClaw from before a restore" @(if ((Test-Path -LiteralPath "$oc\openclaw.json") -and (Test-Path -LiteralPath "$oc\state")) { & $dirs $env:USERPROFILE '^\.openclaw-before-restore-\d{4}-\d\d-\d\d_\d{6}$' $null }) $false "When you put back a backup or went back to an older version, your chats, memory and settings from right before were moved here. The Backups window can bring them back. Once all is well, you don't need them any more."
+
+    $inUse = @($old | ForEach-Object { ([IO.FileInfo]$_).Length } | Measure-Object -Sum).Sum; $work = @(& $dirs $oc '^workspace' $null)
+    & $group '' 'OpenClaw itself' "$npm\node_modules\openclaw" $null ''
+    $g = & $group 'data' 'your chats, memory, settings and plugins' $oc $null ''; if ($g) { $g.Bytes = -$inUse; foreach ($w in $work) { $g.Bytes -= Get-PathSize $w }; $g }
+    & $group '' "your agents' files" $work $null ''
+    & $group '' 'your backups' $BackupDir $null ''
+}
+function Format-Bytes([double]$Bytes) { if ($Bytes -ge 1GB) { '{0:N1} GB' -f ($Bytes / 1GB) } elseif ($Bytes -ge 1MB) { '{0:N0} MB' -f ($Bytes / 1MB) } else { 'under 1 MB' } }
+'@
+$diskListSrc = "param(`$BackupDir)`r`n" + $invokeOpenClawCommandSrc + $packageSwapSrc + $diskGroupsSrc + @'
+
+try { $d = New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($env:USERPROFILE)); "$($d.Name.TrimEnd('\')) has $(Format-Bytes $d.AvailableFreeSpace) free of $(Format-Bytes $d.TotalSize)." } catch {}
+foreach ($g in @(Get-DiskGroups $BackupDir)) { foreach ($p in $g.Paths) { $g.Bytes += Get-PathSize $p }; if ($g.Bytes -gt 0) { $g } }
+'@
+. ([scriptblock]::Create(($diskGroupsSrc -split "`r?`n" | Where-Object { $_ -like 'function Format-Bytes*' })))
+$clearDiskScriptText = "param(`$Ids, `$BackupDir)`r`n" + $invokeOpenClawCommandSrc + $packageSwapSrc + $diskGroupsSrc + @'
+
+function Out($m) { Write-Output $m }
+$freed = 0L; $left = 0
+foreach ($g in @(Get-DiskGroups $BackupDir | Where-Object { $null -ne $_.Tick -and $_.Id -in "$Ids".Split(',') })) {
+    Out "$($g.Name)..."; $was = 0L; $now = 0L
+    foreach ($p in $g.Paths) { $was += Get-PathSize $p }
+    if ($g.Id -eq 'npm') { & cmd.exe /d /c 'npm cache clean --force 2>&1' | Where-Object { "$_" -match '(?i)\berr' } | ForEach-Object { Out "  $_" } }
+    else { foreach ($p in $g.Paths) {
+        # rd: Remove-Item can't delete a folder with paths over 260 characters in it.
+        if ([IO.Directory]::Exists($p)) { Remove-Folder $p } else { try { [IO.File]::Delete($p) } catch {} }
+        if (Test-Path -LiteralPath $p) { $left++; Out "  Couldn't delete all of ${p}: something is using it." } else { Out "  $p" }
+    } }
+    foreach ($p in $g.Paths) { $now += Get-PathSize $p }
+    $freed += $was - $now; Out "  $(Format-Bytes ($was - $now)) cleared."
+}
+if (-not $freed) { Out 'Nothing was there to clear.' }
+"__FREED__:$(Format-Bytes $freed)$(if ($left) { ', but not everything could be deleted -- see log' })"
+"__RESULT__:OK"
 '@
 
 # Always used as $script:timer: a window with a $timer of its own would otherwise get that one, also in a
@@ -6296,21 +6323,29 @@ $noteLinkOnly = '^(\[[^\]]+\]\(https?://[^)]+\)[\s,.;]*)+$'
 # "Technical details" note after it go in More; PR/commit link lines and Thanks lines are dropped.
 function Get-NoteItems([string]$Text) {
     $Text = [regex]::Replace($Text, '(?s)<!--.*?-->', '')
-    $items = New-Object System.Collections.ArrayList
-    $heads = @{}; $cur = $null
+    $items = New-Object System.Collections.ArrayList; $pull = 'https://github\.com/openclaw/openclaw/pull/\d+'
+    $heads = @{}; $cur = $null; $top = $null
     foreach ($l in ($Text -split "`r?`n")) {
         if ($l -match '^(#{1,6})\s+(.*)$') {
             $ht = $Matches[2].Trim(); $lvl = $Matches[1].Length
             if ($ht -match '(?i)^technical details') { continue }
             $heads[$lvl] = $ht
             foreach ($k in @($heads.Keys)) { if ($k -gt $lvl) { $heads.Remove($k) } }
-            $cur = $null; continue
+            # A big release tells its highlights in paragraphs, each under a heading of its own.
+            if ($heads.Values -contains 'Highlights' -and $ht -ne 'Highlights') {
+                if ($heads[$lvl - 1] -eq 'Highlights') { $cur = $top = [pscustomobject]@{ Head = (@($heads.Keys | Where-Object { $_ -lt $lvl } | Sort-Object | ForEach-Object { $heads[$_] }) -join ' / '); Text = $ht; More = ''; Link = '' }; [void]$items.Add($cur) }
+                continue
+            }
+            $cur = $top = $null; continue
         }
-        if ($l -match '^ ?[-*]\s+(.+)$') {
-            $cur = [pscustomobject]@{ Head = (@($heads.Keys | Sort-Object | ForEach-Object { $heads[$_] }) -join ' / '); Text = $Matches[1].Trim(); More = '' }
+        if ($l -match '^-{3,}\s*$') { $cur = $top = $null; continue }
+        if ("$($heads.Values)" -match '(?i)contribution record|release verification') { continue }   # everyone's work and the checks, no changes
+        if (-not $top -and $l -match '^ ?[-*]\s+(.+)$') {
+            $cur = [pscustomobject]@{ Head = (@($heads.Keys | Sort-Object | ForEach-Object { $heads[$_] }) -join ' / '); Text = $Matches[1].Trim(); More = ''; Link = [regex]::Match($l, $pull).Value }
             [void]$items.Add($cur); continue
         }
         $t = $l.Trim()
+        if ($cur -and -not $cur.Link) { $cur.Link = [regex]::Match($t, $pull).Value }
         if (-not $cur -or -not $t -or $t -match '^Thanks\b' -or $t -match $noteLinkOnly) { continue }
         $cur.More += ' ' + $t
     }
@@ -6336,7 +6371,69 @@ function Format-NotesForDisplay([string]$Text) {
 }
 '@
 
-$preflightScriptText = "param(`$Target, `$BackupDir, `$TaskName)`r`n" + $openClawProcSrc + $packageSwapSrc + $upgradeHistorySrc + $channelSrc + $pluginFitSrc + $securitySrc + $releaseNotesSrc + @'
+# What of a release is about the parts of OpenClaw that this PC uses. OpenClaw's releases list up to 450 changes each, and
+# only a handful of them matter to one person. Needs $configSrc and $releaseNotesSrc. The watchdog has the same text (a test
+# compares them).
+$newsSrc = @'
+# The words that release notes have for a part, by its id in the settings. Every other id counts as its own word.
+$partWords = @{
+    discord = 'Discord'; telegram = 'Telegram'; whatsapp = 'WhatsApp'; slack = 'Slack'; signal = 'Signal=(?-i:\bSignal\b)'; imessage = 'iMessage'; bluebubbles = 'BlueBubbles'
+    msteams = 'Microsoft Teams=\b(Microsoft|MS) Teams\b'; matrix = 'Matrix=(?-i:\bMatrix\b)'; googlechat = 'Google Chat'; line = 'LINE=(?-i:\bLINE\b)'; irc = 'IRC'; feishu = 'Feishu=\b(Feishu|Lark)\b'; qqbot = 'QQ=\bQQ ?Bot\b|\bQQ\b'
+    anthropic = 'Claude=\b(Claude|Anthropic)\b'; openai = 'OpenAI=\b(OpenAI|ChatGPT)\b|\bGPT-'; codex = 'Codex'; google = 'Gemini=\b(Gemini|Google AI|Vertex)\b'; xai = 'xAI=\b(xAI|Grok)\b'; lmstudio = 'LM Studio'; openrouter = 'OpenRouter'
+    'github-copilot' = 'GitHub Copilot=\bCopilot\b'; 'amazon-bedrock' = 'Bedrock'; moonshot = 'Kimi=\b(Kimi|Moonshot)\b'; zai = 'GLM=\b(Z\.AI|GLM)\b'; vllm = 'vLLM'; duckduckgo = 'DuckDuckGo'; browser = 'Browser=\bbrowser (tool|control|profile|automation)|\bmanaged browser|\bChrome\b'
+}
+$partSame = @{ 'openai-codex' = 'codex'; 'codex-cli' = 'codex'; 'claude-cli' = 'anthropic'; 'anthropic-vertex' = 'anthropic'; 'google-gemini-cli' = 'google'; 'google-vertex' = 'google'; 'google-antigravity' = 'google'; gemini = 'google'; 'lm-studio' = 'lmstudio'
+    moonshotai = 'moonshot'; 'kimi-coding' = 'moonshot'; 'memory-core' = 'memory'; 'memory-lancedb' = 'memory'; 'active-memory' = 'memory' }
+# What of OpenClaw this PC uses, going by the names in its settings (from ConvertTo-SettingList): the channels, plugins
+# and model providers that are on, plus Windows. Names only; no value is ever shown.
+function Get-UsedParts($List) {
+    $ids = New-Object System.Collections.Generic.List[string]; $seen = @{}
+    if ($List) { foreach ($k in $List.Keys) {
+        $v = "$($List[$k])".Trim('"')
+        if ($k -match '^channels\.([^.\[]+)') { if ($Matches[1] -notin 'defaults', 'modelByChannel' -and "$($List["channels.$($Matches[1]).enabled"])" -ne 'false') { $ids.Add($Matches[1]) } }
+        elseif ($k -match '^plugins\.entries\.(.+)\.enabled$') { if ($v -eq 'true') { $ids.Add($Matches[1]) } }
+        elseif ($k -match '^models\.providers\.([^.\[]+)') { $ids.Add($Matches[1]) }
+        elseif ($k -match '^auth\.profiles\..+\.provider$' -and $v -match '^[\w.-]+$') { $ids.Add($v) }
+        elseif ($k -match '(?i)(^|\.)(primary|model|fallbacks?(\[\d+\])?)$' -and $v -match '^([\w.-]+)/') { $ids.Add($Matches[1]) }
+        elseif ($k -eq 'gateway.tailscale.mode' -and $v -ne 'off') { $ids.Add('tailscale') }
+    } }
+    foreach ($id in $ids) {
+        $i = $id.ToLowerInvariant(); if ($partSame[$i]) { $i = $partSame[$i] }; if ($seen[$i]) { continue }; $seen[$i] = $true
+        if ($i -eq 'memory') { [pscustomobject]@{ Name = 'Memory'; Words = ''; Head = 'Memory' }; continue }
+        # Ids that are everyday words would find too much.
+        if ($i -match '^(.{1,3}|core|default|custom|local|main|openclaw|canvas|diagnostics.*)$' -and -not $partWords[$i]) { continue }
+        $w = $partWords[$i]; if (-not $w) { $w = (Get-Culture).TextInfo.ToTitleCase(($i -replace '[-_]', ' ')) + '=\b' + ([regex]::Escape($i) -replace '[-_]', '[-_ ]?') + '\b' }
+        $n, $r = $w -split '=', 2; [pscustomobject]@{ Name = $n; Words = $(if ($r) { $r } else { '\b' + [regex]::Escape($n) + '\b' }); Head = '' }
+    }
+    [pscustomobject]@{ Name = 'Windows'; Words = '(?-i:\bWindows\b)|\bPowerShell\b|\bwin32\b'; Head = 'Windows' }
+}
+# Words that say there may be something to do. No promise: it's what the notes' writers usually say then.
+$newsToDo = "(?i)\bmanually\b|\b(you(['\u2019]ll)? (must|need to|have to|may need|will need)|no longer (supports?|works?|accepts?|reads?|included?))\b|\b(before|after) (you )?(updating|upgrading|you update|you upgrade|the update|the upgrade)\b|\bif you(['\u2019]re| are| were) affected\b|openclaw doctor --fix"
+# One release's changes, each with the parts it's about, whether it mentions something to do, and whether it's about
+# security. What is only for people who write plugins is left out.
+function Get-News([string]$Text, $Parts, [string]$Version) {
+    $plain = { param($t) ($t -replace '\s*\(?\[#\d+\]\([^)]+\)\)?' -replace '\[([^\]]+)\]\(https?://[^)]+\)', '$1' -replace '\*\*').Trim() }
+    foreach ($i in @(Get-NoteItems $Text)) {
+        if ($i.Head -match '(?i)upcoming deprecations') { continue }
+        $t = & $plain $i.Text; $more = & $plain $i.More; $top = $i.Head -match '(^| / )Highlights$'; $in = $(if ($top) { "$t $more" } else { $t })
+        $about = @(foreach ($p in $Parts) { if (($p.Words -and $in -match $p.Words) -or ($p.Head -and $i.Head -match "(^| / )$($p.Head)\b")) { $p.Name } })
+        [pscustomobject]@{ Version = $Version; Head = ($i.Head -split ' / ')[-1]; Text = $t; More = $more; About = $about; Do = "$t $more" -match $newsToDo; Security = $i.Head -match '(?i)(^| / )security'; Top = $top; Link = $i.Link }
+    }
+}
+# The stable releases after $After up to $UpTo, newest first, out of GitHub's list. Without $After: only $UpTo itself.
+function Select-Releases($Rels, [string]$After, [string]$UpTo) {
+    $v = { param($t) if ("$t" -match '\d+\.\d+\.\d+') { [version]$Matches[0] } }; $a = & $v $After; $b = & $v $UpTo
+    @($Rels | Where-Object { $x = & $v $_.tag_name; $x -and -not $_.prerelease -and -not $_.draft -and $x -le $b -and $(if ($a) { $x -gt $a } else { $x -eq $b }) } | Sort-Object { & $v $_.tag_name } -Descending)
+}
+# "11 of the 96 changes are about what you use: Memory (5), Windows (4), Discord (2)". '' if none are.
+function Format-News($News, [int]$Max = 3) {
+    $all = @($News); $mine = @($all | Where-Object { $_.About.Count }); if (-not $mine) { return '' }
+    $g = @($mine | ForEach-Object { $_.About } | Group-Object | Sort-Object @{ e = { $_.Count }; Descending = $true }, Name)
+    "$($mine.Count) of the $($all.Count) changes $(if ($mine.Count -eq 1) { 'is' } else { 'are' }) about what you use: $(@($g | Select-Object -First $Max | ForEach-Object { "$($_.Name) ($($_.Count))" }) -join ', ')$(if ($g.Count -gt $Max) { ' and more' })"
+}
+'@
+
+$preflightScriptText = "param(`$Target, `$BackupDir, `$TaskName)`r`n" + $openClawProcSrc + $packageSwapSrc + $upgradeHistorySrc + $channelSrc + $pluginFitSrc + $securitySrc + $configSrc + "`r`n" + $releaseNotesSrc + "`r`n" + $newsSrc + @'
 
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
@@ -6548,6 +6645,20 @@ if ($tv -and (-not $iv -or $tv -gt $iv)) {
         } else { "  ok  no $what" }
         $shown = @{}; foreach ($i in (@($regr) + @($win) + @($items))) { if ($shown.Count -ge 3 -or $shown.ContainsKey("$($i.number)")) { continue }; $shown["$($i.number)"] = 1; "        #$($i.number) $($i.title)" }
     } catch { "  --  couldn't search GitHub issues: $($_.Exception.Message)" }
+    # What of it is about the parts that this PC uses. No warning: it's here to be read.
+    try {
+        $list = $null; try { $list = ConvertTo-SettingList ([Text.Encoding]::UTF8.GetString((Read-SharedBytes (Get-OpenClawConfigPath)))) } catch {}
+        $parts = @(Get-UsedParts $list); $news = @(foreach ($r in @($span | Sort-Object { Get-PlainVersion "$($_.tag_name)" } -Descending)) { if ($notesCache["$($r.tag_name)"]) { Get-News $notesCache["$($r.tag_name)"] $parts "$($r.tag_name)".TrimStart('v') } })
+        $short = { param($x) $t = $(if ($x.Text.Length -gt 170) { $x.Text.Substring(0, 167) + '...' } else { $x.Text }); "$t$(if ($span.Count -gt 1) { " ($($x.Version))" })" }
+        $mine = @($news | Where-Object { $_.About.Count }); $do = @($news | Where-Object { $_.Do -and -not $_.About.Count })
+        if ($news) {
+            ""
+            "WHAT'S IN IT FOR YOU  ($(Format-News $news 4)$(if (-not $mine) { "none of the $($news.Count) changes mention what you use" }))"
+            foreach ($x in ($mine | Select-Object -First 10)) { "  $($x.About -join ', '): $(& $short $x)$(if ($x.Do) { ' (may need something from you)' })" }
+            if ($mine.Count -gt 10) { "  ... and $($mine.Count - 10) more: What's new? on the main window" }
+            if ($do) { "  May need something from you:"; foreach ($x in ($do | Select-Object -First 6)) { "    $(& $short $x)" }; if ($do.Count -gt 6) { "    ... and $($do.Count - 6) more" } }
+        }
+    } catch { "  --  couldn't sort out what's in it for you: $($_.Exception.Message)" }
 }
 "__WARN__:$warn"
 
@@ -7177,7 +7288,7 @@ if ($drive) {
     $diskLimit = 10
     try { $dl = (Get-Content -LiteralPath (Join-Path $oc 'upgrade-tool-watchdog.json') -Raw -ErrorAction Stop | ConvertFrom-Json).lowDiskGB; if ($null -ne $dl) { $diskLimit = [int]$dl } } catch {}
     $st = $(if ($freeGB -lt 1) { 'FAIL' } elseif ($freeGB -lt [math]::Max(5, $diskLimit)) { 'WARN' } else { 'OK' })
-    New-DiagResult 'disk' $st 'Disk space' ("{0:N1} GB free on {1}" -f $freeGB, $env:SystemDrive) 'Upgrades download the new OpenClaw package and take a backup first; under a few GB they can fail half-way. Clear Cache empties npm''s download cache, and the Backups window can delete old backups.'
+    New-DiagResult 'disk' $st 'Disk space' ("{0:N1} GB free on {1}" -f $freeGB, $env:SystemDrive) 'Upgrades download the new OpenClaw package and take a backup first; under a few GB they can fail half-way. Disk Space shows what can be cleared, and the Backups window can delete old backups.' $(if ($st -ne 'OK') { 'ui-disk' }) 'Disk Space...'
 }
 $bk = Join-Path $env:USERPROFILE 'OpenClawBackups'
 $bkFiles = @(if (Test-Path -LiteralPath $bk -PathType Container) { Get-ChildItem -LiteralPath $bk -File -ErrorAction SilentlyContinue })
@@ -7714,6 +7825,7 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
             'ui-install-openclaw' { $st.Then = 'install'; $dlg.Close(); return }
             'ui-notes' { Show-DoctorNotes $dlg; return }
             'ui-doctor' { $st.Then = 'doctor'; $dlg.Close(); return }
+            'ui-disk' { $st.Then = 'disk'; $dlg.Close(); return }
             'ui-plugins' { $st.Then = 'plugins'; $dlg.Close(); return }
             'ui-backups' { Show-Backups; if (-not $script:bgRun) { & $start }; return }
             'ui-install-watchdog' {
@@ -7767,7 +7879,7 @@ function Show-DiagnoseDialog([string]$Kind = 'diagnose', $Owner = $form) {
     [void]$dlg.ShowDialog($Owner)
     $dlg.Dispose()
     if ($Owner -ne $form) { return $st.Then }
-    if ($st.Then -eq 'upgrade') { $btnUpgrade.PerformClick() } elseif ($st.Then -eq 'doctor') { $btnRunDoctor.PerformClick() } elseif ($st.Then -eq 'plugins') { $btnUpdatePlugins.PerformClick() } elseif ($st.Then -eq 'install') { Show-InstallOpenClaw }
+    if ($st.Then -eq 'upgrade') { $btnUpgrade.PerformClick() } elseif ($st.Then -eq 'doctor') { $btnRunDoctor.PerformClick() } elseif ($st.Then -eq 'plugins') { $btnUpdatePlugins.PerformClick() } elseif ($st.Then -eq 'install') { Show-InstallOpenClaw } elseif ($st.Then -eq 'disk') { $btnClearCache.PerformClick() }
 }
 # What the watchdog wrote down about a run that was cut off is settled once this kind of run went through.
 function Clear-CutOff([string]$Kind) {
@@ -10208,6 +10320,220 @@ function Show-ConfigHistory($Owner = $form) {
     if ($again -and $btnRestartGateway.Enabled) { [void]$form.BeginInvoke([Action]{ $btnRestartGateway.PerformClick() }); $true }
 }
 
+# ---- What's New (v1.30.0) ----------------------------------------------------------------------
+# What changed in OpenClaw between two versions, and what of it is about the parts that this PC uses.
+$newsFetchSrc = "param(`$After, `$UpTo)`r`n" + $configSrc + "`r`n" + $releaseNotesSrc + "`r`n" + $newsSrc + @'
+
+$ErrorActionPreference = 'Stop'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+$list = $null; try { $list = ConvertTo-SettingList ([Text.Encoding]::UTF8.GetString((Read-SharedBytes (Get-OpenClawConfigPath)))) } catch {}
+$parts = @(Get-UsedParts $list)
+# Assign first: Windows PowerShell hands a JSON list on as one object otherwise.
+$raw = Invoke-RestMethod 'https://api.github.com/repos/openclaw/openclaw/releases?per_page=50' -Headers @{ 'User-Agent' = 'OpenClawUpgradeTool'; Accept = 'application/vnd.github+json' } -TimeoutSec 20 -UseBasicParsing
+$rels = @(Select-Releases @($raw | ForEach-Object { $_ }) $After $UpTo)
+[pscustomobject]@{ Kind = 'start'; Parts = @($parts | ForEach-Object { $_.Name }); Read = [bool]$list; Count = $rels.Count }
+$all = New-Object System.Collections.ArrayList
+foreach ($r in $rels) {
+    $full = [regex]::Match("$($r.body)", 'https://docs\.openclaw\.ai/releases/[\w.-]*\w').Value; $ver = "$($r.tag_name)".TrimStart('v')
+    $news = @(Get-News (Get-ReleaseNotesText $r) $parts $ver); $all.AddRange($news)
+    [pscustomobject]@{ Kind = 'release'; Version = $ver; Url = $(if ($full) { $full } else { "$($r.html_url)" }); News = $news }
+}
+[pscustomobject]@{ Kind = 'sum'; Text = (Format-News $all 4) }
+'@
+# The version that was there before this one: from the watchdog's log, which also knows updates this tool didn't do.
+function Get-VersionBefore([string]$Installed) {
+    $was = ''
+    foreach ($f in @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.openclaw\logs" -Filter 'watchdog-????-??.log' -File -ErrorAction SilentlyContinue | Sort-Object Name | Select-Object -Last 3)) {
+        try { foreach ($m in [regex]::Matches([Text.Encoding]::UTF8.GetString((Read-SharedBytes $f.FullName)), "(?m)^\[[^\]]+\] VERSION: OpenClaw (\d\S*) -> $([regex]::Escape($Installed))\s*$")) { $was = $m.Groups[1].Value } } catch {}
+    }
+    if ($was -and (ConvertTo-PlainVersion $was) -lt (ConvertTo-PlainVersion $Installed)) { $was } else { '' }
+}
+# True if the user wants the upgrade.
+function Show-WhatsNew([string]$Installed, [string]$Newest, $Owner = $form) {
+    $up = (ConvertTo-PlainVersion $Newest) -gt (ConvertTo-PlainVersion $Installed); $upTo = $(if ($up) { $Newest } else { $Installed }); $after = $(if ($up) { $Installed } else { Get-VersionBefore $Installed })
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Upgrade Tool for OpenClaw - What's New"
+    $dlg.Size = New-Object System.Drawing.Size(900, 650)
+    $dlg.MinimumSize = New-Object System.Drawing.Size(740, 540)
+    $dlg.StartPosition = "CenterParent"
+    $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $dlg.BackColor = $colorBg
+    if ($form.Icon) { $dlg.Icon = $form.Icon }
+    $mk = {
+        param($type, $x, $y, $w, $h, $anchor, $text)
+        $c = New-Object "System.Windows.Forms.$type"
+        $c.Location = New-Object System.Drawing.Point($x, $y)
+        $c.Size = New-Object System.Drawing.Size($w, $h)
+        $c.Anchor = $anchor
+        if ($null -ne $text) { $c.Text = $text }
+        $dlg.Controls.Add($c)
+        $c
+    }
+    $lblTop = & $mk Label 15 12 855 20 "Top, Left, Right" "Reading the release notes..."
+    $lblTop.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold); $lblTop.AutoEllipsis = $true
+    $lblUse = & $mk Label 15 35 855 34 "Top, Left, Right" ''; $lblUse.ForeColor = $colorDim; $lblUse.AutoEllipsis = $true
+    $lblShow = & $mk Label 15 78 40 20 "Top, Left" 'Show'
+    $cbShow = & $mk ComboBox 58 74 150 24 "Top, Left" $null; $cbShow.DropDownStyle = 'DropDownList'; [void]$cbShow.Items.AddRange(@('For you', 'Something to do', 'Security', 'Everything')); $cbShow.SelectedIndex = 0
+    $cbRel = & $mk ComboBox 214 74 140 24 "Top, Left" $null; $cbRel.DropDownStyle = 'DropDownList'; [void]$cbRel.Items.Add($(if ($up) { 'All since yours' } else { 'All of them' })); $cbRel.SelectedIndex = 0
+    $lblFind = & $mk Label 372 78 36 20 "Top, Left" 'Find'
+    $txtFind = & $mk TextBox 410 74 310 24 "Top, Left, Right" ''
+    $lblCount = & $mk Label 730 78 140 20 "Top, Right" ''; $lblCount.TextAlign = 'TopRight'; $lblCount.ForeColor = $colorDim
+    $lv = & $mk ListView 15 106 855 260 "Top, Bottom, Left, Right" $null
+    $lv.View = "Details"; $lv.FullRowSelect = $true; $lv.MultiSelect = $false; $lv.HideSelection = $false
+    foreach ($c in @(@('About', 165), @('What changed', 590), @('In', 78))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    $txt = & $mk TextBox 15 374 855 180 "Bottom, Left, Right" ''
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = $colorCard
+    $btnOne = & $mk Button 15 566 150 28 "Bottom, Left" "Open at GitHub"; $btnOne.Enabled = $false
+    $btnAll = & $mk Button 171 566 150 28 "Bottom, Left" "All Notes Online"
+    $btnUp = & $mk Button 556 566 204 28 "Bottom, Right" "Upgrade to $Newest..."; $btnUp.Visible = $up; $btnUp.Enabled = [bool]$btnUpgrade.Enabled
+    $btnClose = & $mk Button 766 566 104 28 "Bottom, Right" "Close"
+    $btnClose.DialogResult = "Cancel"; $dlg.CancelButton = $btnClose
+    Set-FlatButtonStyle $btnOne; Set-FlatButtonStyle $btnAll; Set-FlatButtonStyle $btnUp -Primary $true; Set-FlatButtonStyle $btnClose
+
+    $st = @{ Run = $null; Next = 0; Rels = (New-Object System.Collections.ArrayList); Count = 0; Sum = ''; Url = "https://github.com/openclaw/openclaw/releases/tag/v$upTo"; Ready = $false; Find = $null }
+    $dlgTimer = New-Object System.Windows.Forms.Timer; $dlgTimer.Interval = 200
+    $fill = {
+        $st.Find = $null; $news = @($st.Rels | Where-Object { $cbRel.SelectedIndex -le 0 -or $_.Version -eq "$($cbRel.SelectedItem)" } | ForEach-Object { $_.News }); $n = 0; $words = $txtFind.Text.Trim(); $kind = "$($cbShow.SelectedItem)"
+        # For you: what is about the parts in use first, then what mentions something to do, then the highlights.
+        $rows = @(foreach ($x in $news) {
+            $n++; $rank = $(if ($x.About.Count) { 0 } elseif ($x.Do) { 1 } elseif ($x.Top) { 2 } else { 3 })
+            if (($kind -eq 'For you' -and $rank -eq 3) -or ($kind -eq 'Something to do' -and -not $x.Do) -or ($kind -eq 'Security' -and -not $x.Security)) { continue }
+            if ($words -and "$($x.About) $($x.Head) $($x.Text) $($x.More)".IndexOf($words, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
+            [pscustomobject]@{ Of = $x; Key = $(if ($kind -eq 'For you') { 100000 * $rank + $n } else { $n }) }
+        })
+        $all = @(foreach ($r in @($rows | Sort-Object Key)) {
+            $x = $r.Of; $what = @($x.About) + @(if ($x.Do) { 'to do?' })
+            $it = New-Object System.Windows.Forms.ListViewItem($(if ($what) { $what -join ', ' } elseif ($x.Top) { 'Highlight' } else { $x.Head }))
+            [void]$it.SubItems.Add($(if ($x.Top -and $x.More) { "$($x.Text): $($x.More)" } else { $x.Text })); [void]$it.SubItems.Add($x.Version); $it.Tag = $x; if ($x.Do) { $it.ForeColor = $colorWarn }; $it
+        })
+        $lv.BeginUpdate(); $lv.Items.Clear(); if ($all) { $lv.Items.AddRange([System.Windows.Forms.ListViewItem[]]$all) }; $lv.EndUpdate()
+        $lblCount.Text = "$($all.Count) of $($news.Count)"; $btnOne.Enabled = $false
+        $txt.Text = $(if ($all) { '' } elseif ($words) { "Nothing here has '$words' in it." } elseif ($st.Ready) { "Nothing here. 'Everything' shows the rest." } else { '' })
+        if ($all) { $lv.Items[0].Selected = $true }
+    }.GetNewClosure()
+    $finish = {
+        param([string]$Bad)
+        $st.Ready = $true; $news = @($st.Rels | ForEach-Object { $_.News })
+        if ($Bad -or -not $news) {
+            $lblTop.Text = $(if ($Bad) { "The release notes can't be read right now." } else { "GitHub has no notes for OpenClaw $upTo yet." }); $lblTop.ForeColor = $(if ($Bad) { $colorBad } else { $colorText })
+            $txt.Text = "$(if ($Bad) { "GitHub didn't answer: $Bad`r`n`r`n" })'All Notes Online' opens them in your browser."; return
+        }
+        $mine = $st.Sum; $which = $(if ($st.Rels.Count -eq 1) { "OpenClaw $($st.Rels[0].Version)$(if (-not $up) { ', which you have' })" } elseif ($up) { "$($st.Rels.Count) releases since yours, $after" } else { "From OpenClaw $after to $upTo, which you have" })
+        $lblTop.Text = "${which}: $(if ($mine) { "$mine." } else { "none of the $($news.Count) changes mention what you use." })"
+        if ($st.Rels.Count -gt 1) { foreach ($r in $st.Rels) { [void]$cbRel.Items.Add($r.Version) } } else { $cbRel.Enabled = $false }
+        if (-not @($news | Where-Object { $_.About.Count -or $_.Do -or $_.Top })) { $cbShow.SelectedItem = 'Everything' } else { & $fill }
+    }.GetNewClosure()
+    $dlgTimer.Add_Tick({
+      try {
+        if ($st.Find -and (Get-Date) -ge $st.Find) { & $fill }
+        $run = $st.Run; if (-not $run) { if (-not $st.Find) { $dlgTimer.Stop() }; return }
+        $over = $run.Async.IsCompleted
+        while ($st.Next -lt $run.Output.Count) {
+            $o = $run.Output[$st.Next]; $st.Next++
+            if ($o.Kind -eq 'start') {
+                $st.Count = $o.Count; $p = @($o.Parts)
+                $lblUse.Text = $(if ($o.Read) { "You use $(if ($p.Count -gt 1) { "$($p[0..($p.Count - 2)] -join ', ') and $($p[-1])" } else { $p[0] }), going by the names in OpenClaw's settings. That stays on this PC." } else { "OpenClaw's settings can't be read, so this tool doesn't know what else you use. It only goes by Windows." })
+            } elseif ($o.Kind -eq 'sum') { $st.Sum = $o.Text } elseif ($o.Kind -eq 'release') { [void]$st.Rels.Add($o); if ($st.Rels.Count -eq 1) { $st.Url = $o.Url }; if ($st.Count -gt 1) { $lblTop.Text = "Reading the release notes ($($st.Rels.Count) of $($st.Count))..." } }
+        }
+        if (-not $over) { return }
+        $st.Run = $null; $bad = ''; try { [void]$run.PS.EndInvoke($run.Async) } catch { $bad = $_.Exception.GetBaseException().Message }; $run.PS.Dispose()
+        if ($bad) { Log "WHAT'S NEW: $bad" }; & $finish $bad
+      } catch { $dlgTimer.Stop(); Log "WHATS NEW ERROR: $($_.Exception.Message)" }
+    }.GetNewClosure())
+    $lv.Add_SelectedIndexChanged({
+      try {
+        if ($lv.SelectedItems.Count -eq 0) { $btnOne.Enabled = $false; return }; $x = $lv.SelectedItems[0].Tag; $btnOne.Enabled = [bool]$x.Link
+        $say = @("$(if ($x.About.Count) { "About $(@($x.About) -join ' and '). " })$(if ($x.Top) { 'One of the highlights' } else { "From '$($x.Head)'" }) of $($x.Version).$(if ($x.Do) { ' It may need something from you.' })", '', $x.Text); if ($x.More) { $say += '', $x.More }
+        $txt.Text = $say -join "`r`n"
+      } catch { Log "WHATS NEW SELECT ERROR: $($_.Exception.Message)" }
+    }.GetNewClosure())
+    $again = { if ($st.Ready) { & $fill } }.GetNewClosure(); $cbShow.Add_SelectedIndexChanged($again); $cbRel.Add_SelectedIndexChanged($again)
+    $txtFind.Add_TextChanged({ if ($st.Ready) { $st.Find = (Get-Date).AddMilliseconds(350); $dlgTimer.Start() } }.GetNewClosure())
+    $btnOne.Add_Click({ if ($lv.SelectedItems.Count) { $u = "$($lv.SelectedItems[0].Tag.Link)"; if ($u -match '^https://github\.com/openclaw/openclaw/pull/\d+$') { Start-Process $u } } }.GetNewClosure())
+    $btnAll.Add_Click({ if ("$($st.Url)" -match '^https://(docs\.openclaw\.ai|github\.com/openclaw/openclaw)/[\w./-]+$') { Start-Process $st.Url } }.GetNewClosure())
+    $btnUp.Add_Click({ $dlg.Tag = 'upgrade'; $dlg.Close() }.GetNewClosure())
+    $dlg.Add_Shown({ try { $st.Run = Start-BackgroundScript -ScriptText $newsFetchSrc -ArgumentList @($after, $upTo); $dlgTimer.Start() } catch { Log "WHATS NEW ERROR: $($_.Exception.Message)" } }.GetNewClosure())
+    $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose(); if ($st.Run) { try { [void]$st.Run.PS.BeginStop($null, $null) } catch {} } }.GetNewClosure())
+    Limit-ToScreen $dlg
+    Set-WindowLook $dlg
+    [void]$dlg.ShowDialog($Owner)
+    $then = "$($dlg.Tag)" -eq 'upgrade'; $dlg.Dispose(); if ($then) { $true }
+}
+
+# ---- Disk Space (v1.30.0, before that: Clear Cache) --------------------------------------------
+# True if something was ticked to be cleared: the ids, for the job.
+function Show-DiskSpace($Owner = $form) {
+    $dlg = New-Object System.Windows.Forms.Form
+    $dlg.Text = "Upgrade Tool for OpenClaw - Disk Space"
+    $dlg.Size = New-Object System.Drawing.Size(800, 560)
+    $dlg.MinimumSize = New-Object System.Drawing.Size(700, 520)
+    $dlg.StartPosition = "CenterParent"
+    $dlg.Font = New-Object System.Drawing.Font("Segoe UI", 9)
+    $dlg.BackColor = $colorBg
+    if ($form.Icon) { $dlg.Icon = $form.Icon }
+    $mk = {
+        param($type, $x, $y, $w, $h, $anchor, $text)
+        $c = New-Object "System.Windows.Forms.$type"
+        $c.Location = New-Object System.Drawing.Point($x, $y)
+        $c.Size = New-Object System.Drawing.Size($w, $h)
+        $c.Anchor = $anchor
+        if ($null -ne $text) { $c.Text = $text }
+        $dlg.Controls.Add($c)
+        $c
+    }
+    $lblTop = & $mk Label 15 12 755 20 "Top, Left, Right" "Looking at what takes up space..."
+    $lblTop.Font = New-Object System.Drawing.Font("Segoe UI", 9.5, [System.Drawing.FontStyle]::Bold); $lblTop.AutoEllipsis = $true
+    $lblUse = & $mk Label 15 36 755 50 "Top, Left, Right" ''; $lblUse.ForeColor = $colorDim
+    $lv = & $mk ListView 15 90 755 190 "Top, Bottom, Left, Right" $null
+    $lv.View = "Details"; $lv.FullRowSelect = $true; $lv.MultiSelect = $false; $lv.HideSelection = $false; $lv.CheckBoxes = $true
+    foreach ($c in @(@('Can be cleared', 480), @('Size', 100), @('Items', 130))) { [void]$lv.Columns.Add($c[0], $c[1]) }
+    $txt = & $mk TextBox 15 288 755 138 "Bottom, Left, Right" ''
+    $txt.Multiline = $true; $txt.ReadOnly = $true; $txt.ScrollBars = "Vertical"; $txt.BackColor = $colorCard
+    $lblSum = & $mk Label 15 436 755 20 "Bottom, Left, Right" ''
+    $btnClear = & $mk Button 15 470 190 30 "Bottom, Left" "Clear What's Ticked..."; $btnClear.Enabled = $false
+    $btnBk = & $mk Button 211 470 120 30 "Bottom, Left" "Backups..."
+    $btnClose = & $mk Button 666 470 104 30 "Bottom, Right" "Close"
+    $btnClose.DialogResult = "Cancel"; $dlg.CancelButton = $btnClose
+    Set-FlatButtonStyle $btnClear -Primary $true; Set-FlatButtonStyle $btnBk; Set-FlatButtonStyle $btnClose
+
+    $st = @{ Run = $null; Next = 0; Free = ''; Use = (New-Object System.Collections.ArrayList); Ready = $false }; $dlgTimer = New-Object System.Windows.Forms.Timer; $dlgTimer.Interval = 200
+    $sum = { $b = 0L; foreach ($it in $lv.CheckedItems) { $b += $it.Tag.Bytes }; $lblSum.Text = "Ticked: $(if ($b) { Format-Bytes $b } else { 'nothing' }). $($st.Free)"; $btnClear.Enabled = $st.Ready -and $lv.CheckedItems.Count -gt 0 -and [bool]$btnUpgrade.Enabled }.GetNewClosure()
+    $dlgTimer.Add_Tick({
+      try {
+        $run = $st.Run; if (-not $run) { $dlgTimer.Stop(); return }; $over = $run.Async.IsCompleted
+        while ($st.Next -lt $run.Output.Count) {
+            $o = $run.Output[$st.Next]; $st.Next++
+            if ($o -is [string]) { $st.Free = $o } elseif ($null -eq $o.Tick) { [void]$st.Use.Add("$($o.Name): $(Format-Bytes $o.Bytes)"); $lblUse.Text = "In use, and stays: $($st.Use -join '; ')." }
+            else {
+                $it = New-Object System.Windows.Forms.ListViewItem($o.Name); [void]$it.SubItems.Add((Format-Bytes $o.Bytes)); [void]$it.SubItems.Add("$(@($o.Paths).Count)"); $it.Tag = $o; $it.Checked = [bool]$o.Tick
+                $at = 0; while ($at -lt $lv.Items.Count -and $lv.Items[$at].Tag.Bytes -ge $o.Bytes) { $at++ }; [void]$lv.Items.Insert($at, $it)
+            }
+            & $sum
+        }
+        if (-not $over) { return }
+        $dlgTimer.Stop(); $st.Run = $null; $bad = ''; try { [void]$run.PS.EndInvoke($run.Async) } catch { $bad = $_.Exception.GetBaseException().Message }; $run.PS.Dispose()
+        $b = 0L; foreach ($it in $lv.Items) { $b += $it.Tag.Bytes }; $st.Ready = $true
+        if ($bad) { Log "DISK SPACE ERROR: $bad"; $lblTop.Text = "That didn't work: $bad"; $lblTop.ForeColor = $colorBad } else { $lblTop.Text = $(if ($lv.Items.Count) { "$(Format-Bytes $b) can be cleared. Your chats, settings and backups stay." } else { "There's nothing to clear." }) }
+        & $sum; if ($lv.Items.Count -and -not $lv.SelectedItems.Count) { $lv.Items[0].Selected = $true }
+      } catch { $dlgTimer.Stop(); Log "DISK SPACE ERROR: $($_.Exception.Message)" }
+    }.GetNewClosure())
+    $lv.Add_ItemChecked({ try { & $sum } catch { Log "DISK SPACE TICK ERROR: $($_.Exception.Message)" } }.GetNewClosure())
+    $lv.Add_SelectedIndexChanged({ if ($lv.SelectedItems.Count) { $x = $lv.SelectedItems[0].Tag; $p = @($x.Paths); $txt.Text = (@($x.Why, '') + @($p | Select-Object -First 40) + @(if ($p.Count -gt 40) { "and $($p.Count - 40) more" })) -join "`r`n" } else { $txt.Text = '' } }.GetNewClosure())
+    $btnClear.Add_Click({
+      try {
+        $what = @($lv.CheckedItems | ForEach-Object { "  - $($_.Tag.Name) ($(Format-Bytes $_.Tag.Bytes))" }) -join "`n"
+        if ($msgBox.Show($dlg, "Delete this for good?`n`n$what`n`nYour chats, settings and backups stay.", 'Disk Space', 'OKCancel', 'Warning') -eq 'OK') { $dlg.Tag = @($lv.CheckedItems | ForEach-Object { $_.Tag.Id }) -join ','; $dlg.Close() }
+      } catch { Log "DISK SPACE ERROR: $($_.Exception.Message)" }
+    }.GetNewClosure())
+    $btnBk.Add_Click({ $dlg.Tag = 'backups'; $dlg.Close() }.GetNewClosure())
+    $dlg.Add_Shown({ try { $st.Run = Start-BackgroundScript -ScriptText $diskListSrc -ArgumentList @("$env:USERPROFILE\OpenClawBackups"); $dlgTimer.Start() } catch { Log "DISK SPACE ERROR: $($_.Exception.Message)" } }.GetNewClosure())
+    $dlg.Add_FormClosed({ $dlgTimer.Stop(); $dlgTimer.Dispose(); if ($st.Run) { try { [void]$st.Run.PS.BeginStop($null, $null) } catch {} } }.GetNewClosure())
+    Limit-ToScreen $dlg
+    Set-WindowLook $dlg
+    [void]$dlg.ShowDialog($Owner)
+    $then = "$($dlg.Tag)"; $dlg.Dispose(); $then
+}
+
 # ---- Gateway Memory (v1.25.0) ------------------------------------------------------------------
 # From the watchdog's gateway-memory.csv, one line every 5 minutes. The next two functions are the same as in
 # gateway-watchdog.ps1 (a test compares them).
@@ -11117,20 +11443,17 @@ $btnOpenPortal.Add_Click({
 
 $btnClearCache.Add_Click({
   try {
-    $confirm = $msgBox.Show(
-        "Clear npm's package cache and known-safe OpenClaw leftover files?`n`n- npm cache clean --force`n- old *.bak / migration-backup files under ~\.openclaw`n- old copies of OpenClaw that its own updates left behind (older than a week)`n- the previous OpenClaw version this tool keeps for a quick roll-back (rolling back then downloads it again)`n`nNothing touching live config, sessions, or credentials.",
-        "Confirm Clear Cache", "YesNo", "Warning")
-    if ($confirm -ne [System.Windows.Forms.DialogResult]::Yes) { return }
+    $ids = "$(@(Show-DiskSpace)[-1])"; if ($ids -eq 'backups') { Show-Backups; return }; if (-not $ids) { return }
     Disable-ActionButtons
     $txtLog.Clear()
     Set-Busy $true
-    $lblStatus.Text = "Clearing cache..."
-    $script:jobKind = "cache"
-    Write-RunMarker "==== Clear Cache started ===="
-    $script:bgRun = Start-BackgroundScript -ScriptText $clearCacheScriptText -ArgumentList @()
+    $lblStatus.Text = "Clearing disk space..."
+    $script:jobKind = "cache"; $script:jobFreed = ''
+    Write-RunMarker "==== Disk cleanup started ($ids) ===="
+    $script:bgRun = Start-BackgroundScript -ScriptText $clearDiskScriptText -ArgumentList @($ids, "$env:USERPROFILE\OpenClawBackups")
     $script:timer.Start()
   } catch {
-    Log "CLEAR CACHE CLICK ERROR: $($_.Exception.Message)"
+    Log "DISK SPACE CLICK ERROR: $($_.Exception.Message)"
     Set-Busy $false; Enable-ActionButtons
     $lblStatus.Text = "Could not start -- see log."; $lblStatus.ForeColor = $colorBad
   }
@@ -11145,7 +11468,7 @@ $timer.Add_Tick({
         "doctor"  { "Doctor" }
         "restart" { "Gateway restart" }
         "rollback" { "Rollback" }
-        "cache"   { "Clear Cache" }
+        "cache"   { "Disk cleanup" }
         "plugintest" { "Plugin test" }
         "node"    { "Node.js update" }
         "restore" { "Restore" }
@@ -11162,8 +11485,10 @@ $timer.Add_Tick({
             $script:jobOffline = $line.Substring(12)
         } elseif ($line -like "__CHANNELS__:*") {
             $script:jobChannels = $line.Substring(13)
+        } elseif ($line -like "__FREED__:*") {
+            $script:jobFreed = $line.Substring(10)
         } elseif ($line -eq "__RESULT__:OK") {
-            $lblStatus.Text = "$verb complete$(if ($script:jobOffline -and $script:jobKind -in 'upgrade', 'rollback') { " (gateway offline for $($script:jobOffline))" })."
+            $lblStatus.Text = "$verb complete$(if ($script:jobOffline -and $script:jobKind -in 'upgrade', 'rollback') { " (gateway offline for $($script:jobOffline))" })$(if ($script:jobFreed -and $script:jobKind -eq 'cache') { ": $($script:jobFreed) cleared" })."
             $lblStatus.ForeColor = $colorGood
         } elseif ($line -eq "__RESULT__:FAIL") {
             $lblStatus.Text = "$verb failed -- see log."

@@ -63,7 +63,7 @@ Invoke-Tests {
     # OpenClaw's own updater has taken over: npm doesn't reach the gateway any more (openclaw #213334, #212874).
     Check 'an ordinary npm installation is one' (-not (Get-ManagedRelease))
     Set-Content "$oc\gateway.cmd" '@echo off', "`"$NodeExe`" `"$oc\git-install\openclaw-launcher.mjs`" gateway --port 18789"
-    $pre = { $t = (Get-ScriptText 'openClawProcSrc', 'packageSwapSrc', 'upgradeHistorySrc', 'channelSrc', 'pluginFitSrc', 'securitySrc', 'releaseNotesSrc', 'preflightScriptText').Replace('18789', "$port").Replace('https://registry.npmjs.org', 'http://127.0.0.1:9').Replace('https://api.github.com', 'http://127.0.0.1:9').Replace('https://nodejs.org', 'http://127.0.0.1:9'); Invoke-Job $t @('2026.12.21', "$h\OpenClawBackups", $task) }
+    $pre = { $t = (Get-ScriptText 'openClawProcSrc', 'packageSwapSrc', 'upgradeHistorySrc', 'channelSrc', 'pluginFitSrc', 'securitySrc', 'configSrc', 'releaseNotesSrc', 'newsSrc', 'preflightScriptText').Replace('18789', "$port").Replace('https://registry.npmjs.org', 'http://127.0.0.1:9').Replace('https://api.github.com', 'http://127.0.0.1:9').Replace('https://nodejs.org', 'http://127.0.0.1:9'); Invoke-Job $t @('2026.12.21', "$h\OpenClawBackups", $task) }
     $o = & $pre; Check "an upgrade doesn't start there, and says what does" ($o -match '(?m)^__BLOCK__' -and $o -match "OpenClaw's own updater looks after" -and $o -match 'openclaw update') $o
     $rows = @(& $diag); Check 'Diagnose explains it' (@(& $row 'managed').Count -eq 1 -and @(& $row 'managed')[0].Status -eq 'INFO') (& $show)
     Remove-Item "$oc\gateway.cmd"; $o = & $pre; Check 'an ordinary one is let through' ($o -notmatch '__BLOCK__' -and $o -match '__WARN__') $o

@@ -1,4 +1,4 @@
-# Upgrades that go wrong: the version that was there is back and running. And what Clear Cache removes.
+# Upgrades that go wrong: the version that was there is back and running.
 . "$PSScriptRoot\lib.ps1"
 Invoke-Tests {
     $Name = 'upgrade-fails'; $port = 18939; . "$PSScriptRoot\upgrade-setup.ps1"
@@ -18,13 +18,4 @@ Invoke-Tests {
     Move-Item $pkg "$h\source"; & cmd.exe /d /c mklink /J "$pkg" "$h\source" | Out-Null; $o = Upgrade '2026.12.19'
     Check 'not an ordinary npm install: npm replaces it in place' ($o -match '__RESULT__:OK' -and (Installs)[-1] -eq "2026.12.19 $npm stopped" -and $o -match 'in place, with the gateway stopped') $o
 
-    # Clear Cache: old leftovers of OpenClaw's own updater go, what it may be working with stays.
-    $deep = "$npm\node_modules\.openclaw.update-stage-abc\$('x' * 120)\$('y' * 120)"; [void][IO.Directory]::CreateDirectory("\\?\$deep"); New-Item -ItemType Directory "$npm\node_modules\.openclaw.package-backup-12-34", "$npm\node_modules\.openclaw.update-stage-new", "$npm\node_modules\.openclaw.other" | Out-Null
-    foreach ($x in '.openclaw.update-stage-abc', '.openclaw.package-backup-12-34', '.openclaw.other') { $d = Get-Item -Force "$npm\node_modules\$x"; $d.CreationTime = $d.LastWriteTime = (Get-Date).AddDays(-20) }
-    $whole = @(Get-ChildItem $b -File).Count; foreach ($x in 3, 0) { $d = New-Item -ItemType Directory -Force "$b\.openclaw-backup-publish-$x"; Set-Content "$($d.FullName)\archive.tar.gz.tmp" 'half'; $d.CreationTime = $d.LastWriteTime = (Get-Date).AddDays(-$x) }
-    foreach ($x in 3, 0) { $d = New-Item -ItemType Directory "$env:TEMP\openclaw-backup-owned-abcde$x"; Set-Content "$($d.FullName)\config-0" 'keys'; $d.CreationTime = (Get-Date).AddDays(-$x) }
-    $ps = [powershell]::Create(); [void]$ps.AddScript((Get-ScriptText 'openClawProcSrc', 'invokeOpenClawCommandSrc', 'clearCacheScriptText')); $o = @($ps.Invoke()) -join "`n"; $ps.Dispose(); $now = @(Get-ChildItem "$npm\node_modules" -Force | ForEach-Object { $_.Name } | Sort-Object) -join ','
-    Check 'Clear Cache removes old update leftovers and the kept version, nothing else' ($now -eq '.openclaw.other,.openclaw.update-stage-new,openclaw' -and -not (Left) -and $o -match '__RESULT__:OK') "$now / $(Left) / $o"
-    $left = @(Get-ChildItem $b -Directory -Force | ForEach-Object { $_.Name }) -join ','; Check 'and what is left of a backup that was cut off, but no backup' ($left -eq '.openclaw-backup-publish-0' -and $whole -and @(Get-ChildItem $b -File).Count -eq $whole) "$left / $whole"
-    $left = @(Get-ChildItem $env:TEMP -Directory -Filter 'openclaw-backup-*' | ForEach-Object { $_.Name }) -join ','; Check 'nor its copy of the settings and databases in the Temp folder' ($left -eq 'openclaw-backup-owned-abcde0') $left
 }

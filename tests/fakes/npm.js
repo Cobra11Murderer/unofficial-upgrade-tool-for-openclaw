@@ -3,6 +3,7 @@
 // Like the real one, a version says which database formats it knows: agents' 47 up to 2026.12.17, 48 from then on.
 // FAKE_NEWEST: what "view openclaw version" says instead of the newest of its own.
 // It keeps programs in %APPDATA%\npm, or where "config set prefix" (in ~\.npmrc) or FAKE_NPM_PREFIX says. FAKE_LAUNCHERS=real: launchers that work.
+// FAKE_NPM_CACHE: the folder of its downloads, which "cache clean" empties.
 // Every install is noted in %USERPROFILE%\npm.txt, and whether the stand-in gateway was running then.
 const fs = require('fs'), path = require('path');
 const a = process.argv.slice(2), mode = process.env.FAKE_NPM || '', rc = path.join(process.env.USERPROFILE, '.npmrc');
@@ -10,6 +11,8 @@ const set = fs.existsSync(rc) && /^prefix=(.*)$/m.exec(fs.readFileSync(rc, 'utf8
 const all = ['2026.12.15', '2026.12.16', '2026.12.17', '2026.12.18', '2026.12.19'];
 if (a[0] === '--version') console.log('11.21.3');
 else if (a[0] === 'prefix') console.log(home);
+else if (a[0] === 'config' && a[1] === 'get') console.log(process.env.FAKE_NPM_CACHE || 'undefined');
+else if (a[0] === 'cache') fs.rmSync(path.join(process.env.FAKE_NPM_CACHE, '_cacache'), { recursive: true, force: true });
 else if (a[0] === 'config') fs.writeFileSync(rc, `prefix=${a[3]}\n`);
 else if (a[0] === 'view') console.log(a.includes('versions') ? JSON.stringify(all) : a[1] === 'openclaw@extended-stable' ? '2026.11.35' : process.env.FAKE_NEWEST || all[all.length - 1]);
 else if (a[0] === 'install') {

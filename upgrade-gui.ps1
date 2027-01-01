@@ -3720,6 +3720,32 @@ function Set-WatchdogNotifiedVersion([string]$ver) {
     finally { if ($owned) { try { $m.ReleaseMutex() } catch {} }; if ($m) { $m.Dispose() } }
 }
 
+# The balloon about a new OpenClaw says what's in it for this PC, if the release notes can be read within 30 seconds.
+$script:noticeRun = $null
+$noticeTimer = New-Object System.Windows.Forms.Timer
+$noticeTimer.Interval = 500
+function Start-OpenClawNotice([string]$Latest, [string]$Installed) {
+    if ($script:noticeRun) { return }
+    $script:noticeRun = @{ Run = $null; Latest = $Latest; Installed = $Installed; Until = (Get-Date).AddSeconds(30) }
+    try { $script:noticeRun.Run = Start-BackgroundScript -ScriptText $newsFetchSrc -ArgumentList @($Installed, $Latest) } catch { Log "Update notice: $($_.Exception.Message)" }
+    $noticeTimer.Start()
+}
+$noticeTimer.Add_Tick({
+    try {
+        $n = $script:noticeRun; if (-not $n) { $noticeTimer.Stop(); return }
+        $done = -not $n.Run -or $n.Run.Async.IsCompleted; if (-not $done -and (Get-Date) -lt $n.Until) { return }
+        $noticeTimer.Stop(); $script:noticeRun = $null; $says = ''
+        if ($n.Run -and $done) {
+            try { [void]$n.Run.PS.EndInvoke($n.Run.Async); foreach ($o in @($n.Run.Output)) { if ($o.Kind -eq 'sum' -and $o.Text) { $says = " $($o.Text)." } } } catch { Log "Update notice: the release notes can't be read: $($_.Exception.GetBaseException().Message)" }
+            $n.Run.PS.Dispose()
+        } elseif ($n.Run) { [void]$n.Run.PS.BeginStop($null, $null) }
+        Show-TrayBalloon "OpenClaw $($n.Latest) is out" "You have $($n.Installed).$says Click to open the upgrade tool, check what's new and upgrade." ([System.Windows.Forms.ToolTipIcon]::Info)
+        $script:balloonAction = 'openclaw-update'
+        Log "Update notice: notified about openclaw $($n.Latest)"
+        $script:notifiedOpenClaw = $n.Latest; Set-WatchdogNotifiedVersion $n.Latest; Save-Prefs
+    } catch { Log "UPDATE NOTICE ERROR: $($_.Exception.Message)" }
+})
+
 # $kind: 'openclaw' or 'tool'. Called whenever a check finds a newer version than installed.
 function Send-UpdateNotice([string]$kind, [string]$latest, [string]$installed) {
     try {
@@ -3732,13 +3758,9 @@ function Send-UpdateNotice([string]$kind, [string]$latest, [string]$installed) {
             # The window's own banner / orange link is already showing it.
             Log "Update notice: $kind $latest shown in the open window"
         } elseif ($script:updateNotify) {
-            if ($kind -eq 'openclaw') {
-                Show-TrayBalloon "OpenClaw $latest is out" "You have $installed. Click to open the upgrade tool, check what's new and upgrade." ([System.Windows.Forms.ToolTipIcon]::Info)
-                $script:balloonAction = 'openclaw-update'
-            } else {
-                Show-TrayBalloon "Upgrade Tool for OpenClaw v$latest is out" "You have v$installed. Click to download and install it." ([System.Windows.Forms.ToolTipIcon]::Info)
-                $script:balloonAction = 'tool-update'
-            }
+            if ($kind -eq 'openclaw') { Start-OpenClawNotice $latest $installed; return }   # which notes down that it was announced
+            Show-TrayBalloon "Upgrade Tool for OpenClaw v$latest is out" "You have v$installed. Click to download and install it." ([System.Windows.Forms.ToolTipIcon]::Info)
+            $script:balloonAction = 'tool-update'
             Log "Update notice: notified about $kind $latest"
         } else {
             return   # notifications off: leave it unannounced in case they're turned back on

@@ -32,4 +32,11 @@ Invoke-Tests {
     $r = Play $h @(@(5, $false, $later.ToString('s'), $true, $false), @(11, $true, $later.ToString('s'), $true, $true)) $later; Check 'after another job it starts over' ($r -like 'healthy*') $r
     $f = "$Root\startup.csv"; Set-Content $f 'ready,seconds,slowestPlugins,slowestPluginSec', '2026-01-01T07:00:00,1021,a,761', '2026-01-02T07:00:00,442,a,318'
     Check 'the limit is half as long again as the slowest start' ((Get-StartLimitMin $f) -eq 26); Check 'and at least 25 minutes' ((Get-StartLimitMin "$Root\none.csv") -eq 25)
+
+    # What a start-up usually takes here, in the tool's words. The watchdog has a copy of its own.
+    $src = [regex]::Match((Get-ScriptText 'openClawProcSrc'), '(?s)# How long the gateway''s last start-ups took.*?\n\}\r?\n').Value -replace "`r"; . ([scriptblock]::Create($src))
+    Check 'the watchdog has the same function' ($src.Length -gt 500 -and ([IO.File]::ReadAllText("$Repo\gateway-watchdog.ps1") -replace "`r").Contains($src))
+    $say = { param($Sec) Set-Content $f (@('ready,seconds,slowestPlugins,slowestPluginSec') + @($Sec | ForEach-Object { "2026-01-01T07:00:00,$_,a,1" })); Get-StartTimesText $f }
+    foreach ($c in @(@((68, 443, 155, 290, 687, 43), 'the last 5 start-ups here took 43 s to 11 min'), @((900, 900, 62, 61, 62, 61, 61), 'the last 5 start-ups here took 61 s to 62 s'), @((125, 130), 'the last 2 start-ups here took about 2 min'), @(, @(75), 'the last start-up here took 75 s'))) { $o = & $say $c[0]; Check "start-ups: $($c[1])" ($o -eq $c[1]) $o }
+    Set-Content $f 'ready,seconds,slowestPlugins,slowestPluginSec'; Check 'none known, or no list at all: no number' ((Get-StartTimesText $f) -eq 'a start-up can take several minutes' -and (Get-StartTimesText "$Root\none.csv") -eq 'a start-up can take several minutes') (Get-StartTimesText $f)
 }

@@ -40,7 +40,7 @@ button:active:not(:disabled) { transform: translateY(1px); }
 button:disabled { color: var(--dim); opacity: .65; cursor: default; }
 button.main { background: var(--accent); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
 button.main:hover:not(:disabled) { background: var(--accent-hover); }
-button.link, footer a { background: none; border: 0; padding: 4px 2px; min-height: 0; color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
+button.link, footer a, .checks a { background: none; border: 0; padding: 4px 2px; min-height: 0; color: var(--link); text-decoration: underline; text-underline-offset: 2px; }
 button.link:hover:not(:disabled) { background: none; text-decoration-thickness: 2px; }
 button.quiet { padding: 4px 11px; min-height: 30px; }
 :focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }

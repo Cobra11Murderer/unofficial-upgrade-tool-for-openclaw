@@ -65,6 +65,18 @@ export async function nodeVersion(file) {
   return /v(\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? '';
 }
 
+// The publicly known security holes in what is installed, and what closes them. null if nobody could be asked.
+export async function readHoles(s) {
+  if (!s.installed) return null;
+  const to = s.update ? s.latest : '', node = s.gateway?.node ? await nodeVersion(s.gateway.node) : '';
+  const [known, fix] = await Promise.all([knownHoles([...new Set([s.installed, to].filter(Boolean))]).catch(() => null), node ? nodeFix(node).catch(() => '') : '']);
+  if (!known && !fix) return null;
+  const now = known ? holesIn(known, s.installed) : [], then = to && known ? holesIn(known, to) : now;
+  const list = now.map(h => ({ id: h.id, severity: h.severity, title: h.title, closed: then.every(x => x.id !== h.id) })), closed = list.filter(h => h.closed).length, them = now.length === 1 ? 'it' : 'them';
+  const what = to ? ` ${to} ${closed === now.length ? `closes ${now.length === 1 ? 'it' : 'all of them'}` : closed ? `closes ${closed} of them` : `doesn't close ${them} yet`}.` : s.latest ? ` ${s.channel === 'stable' ? 'There is no newer version yet.' : `The ${s.channel} releases have nothing newer yet.`}` : '';
+  return { list, to, sure: known?.from.length === 2, text: [now.length && `OpenClaw ${s.installed} has ${countHoles(now)}.${what}`, fix && `Node.js ${node}, which the gateway runs on, has a known security hole. ${fix} closes it.`].filter(Boolean).join(' ') };
+}
+
 export async function databaseFormats() {
   const r = await runFile(process.execPath, ['--no-warnings', fileURLToPath(new URL('./read-databases.mjs', import.meta.url)), stateDir()], { timeoutMs: 120000, env: process.env });
   return readJson(r.out) ?? {};
@@ -128,7 +140,7 @@ export async function checkBefore(status, to, kind) {
   for (const n of unfit) say('stop', `OpenClaw ${to} needs Node.js ${info.node}, and ${nodes.length < 2 ? 'this Mac has' : n === serviceRuns ? 'the gateway runs on' : 'the openclaw command runs on'} ${n}. Update ${nodes.length < 2 ? 'Node.js' : 'that Node.js'} first.`);
   if (info.node && nodes.length && !unfit.length) say('ok', `Node.js ${nodes.join(' and ')} ${nodes.length < 2 ? 'fits' : 'fit'}.`);
   const why = whyUnreadable(info.formats, today);
-  if (why && back) say('stop', `OpenClaw ${to} can't read today's data: ${why}. Going back to it needs a backup from before the change, which this version of the tool can't put back. OpenClaw's own steps: docs.openclaw.ai/cli/update/repair-and-recovery`);
+  if (why && back) say('stop', `OpenClaw ${to} can't read today's data: ${why}. Going back to it also needs the data from before the change, and this tool can't change both at once. OpenClaw's own steps: docs.openclaw.ai/cli/update/repair-and-recovery`);
   else if (why) say('stop', `OpenClaw ${to} can't read today's data: ${why}.`);
   else if (info.formats && today.state) {
     // The two versions are compared, not the new one with today's databases: these only say who can read them, which is

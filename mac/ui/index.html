@@ -20,6 +20,7 @@
     <p id="gateway"><span class="dot"></span><span class="text">Looking for OpenClaw...</span></p>
     <p id="versions" class="versions" hidden><span class="have"></span><span class="arrow" aria-hidden="true">&rarr;</span><span class="new"></span></p>
     <p id="hint" class="dim" hidden></p>
+    <p id="holes" hidden><span class="warn"></span> <button id="which-holes" class="link">Which ones?</button></p>
     <div class="row">
       <button id="upgrade" class="main" disabled>Upgrade</button>
       <button id="check" disabled>Check first</button>
@@ -53,6 +54,7 @@
       <h2>Backups</h2>
       <p id="backups" class="dim"></p>
       <div class="row"><button data-do="backup">Back up now</button><button id="backup-folder" class="link">Open the folder</button></div>
+      <div class="row"><select id="put-back-what" aria-label="Backup to put back"><option value="">Choose a backup</option></select><button id="put-back" disabled>Put back</button><button id="delete-backup" disabled>Delete</button></div>
     </div>
     <div>
       <h2>Go back</h2>
@@ -69,6 +71,7 @@
 <footer>
   <span id="tool-version" class="dim"></span>
   <a id="new-tool" hidden target="_blank" rel="noreferrer" href="https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/releases/latest"></a>
+  <button id="update-tool" hidden>Update this tool</button>
   <a target="_blank" rel="noreferrer" href="https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw">About</a>
   <a id="donate" target="_blank" rel="noreferrer" href="https://www.paypal.com/donate/?business=XVM2FPJGKNFW6&amp;no_recurring=0&amp;item_name=Thank+you+for+your+support.+This+will+inspire+me+to+continue+working+to+add+more+programs+and+features&amp;currency_code=USD">Donate</a>
   <button id="quit" class="link">Quit</button>

@@ -12,6 +12,7 @@ function Get-Misfits($d) {
         if (-not ($x.Parent -is [System.Windows.Forms.ScrollableControl] -and $x.Parent.AutoScroll) -and ($x.Right -gt $in.Width + 1 -or $x.Bottom -gt $in.Height + 1 -or $x.Left -lt -1 -or $x.Top -lt -1)) { "$what is cut off" }
         if ($x.Text -and (($x -is [System.Windows.Forms.Label] -and -not $x.AutoEllipsis) -or $x -is [System.Windows.Forms.Button])) {
             $m = [System.Windows.Forms.TextRenderer]::MeasureText($x.Text, $x.Font, (New-Object System.Drawing.Size($x.Width, 0)), [System.Windows.Forms.TextFormatFlags]::WordBreak)
+            if ($x -is [System.Windows.Forms.Label] -and $x.UseCompatibleTextRendering) { $g = $x.CreateGraphics(); $m = [System.Drawing.Size]::Round($g.MeasureString($x.Text, $x.Font, $x.Width)); $g.Dispose() }   # drawn in another way, with more room between the lines
             if ($m.Height -gt $x.Height + 2) { "$what needs $($m.Height) of $($x.Height) pixels" }
         }
     }
@@ -30,7 +31,7 @@ public delegate bool Each(System.IntPtr h, System.IntPtr l);
 static string Text(System.IntPtr h) { var s = new System.Text.StringBuilder(300); GetWindowText(h, s, 300); return s.ToString(); }
 public static string Open() { var o = new System.Text.StringBuilder(); EnumThreadWindows(GetCurrentThreadId(), delegate(System.IntPtr h, System.IntPtr l) { if (IsWindowVisible(h)) { o.Append(" [" + Text(h) + (IsWindowEnabled(h) ? "" : ", off")); int n = 0; EnumChildWindows(h, delegate(System.IntPtr c, System.IntPtr m) { if (n < 4 && Text(c) != "") { n++; o.Append(" / " + Text(c)); } return true; }, System.IntPtr.Zero); o.Append("]"); } return true; }, System.IntPtr.Zero); return o.ToString().Replace("\n", " ").Replace("\r", ""); }'
 function Send-Esc($f) { $c = $f; while ($c.ActiveControl) { $c = $c.ActiveControl }; [void][OcutTest.Keys]::PostMessage($c.Handle, 0x100, [IntPtr]27, [IntPtr]1) }
-$tw = @{ Last = (Get-Date); Esc = 0; List = @($env:OCUT_WINDOWS -split ' ;; ' | ForEach-Object { ($_ -split ' :: ')[0] }); Do = @($env:OCUT_WINDOWS -split ' ;; ' | ForEach-Object { ($_ -split ' :: ')[1] }); Steps = 0; At = -1; Wait = 6; Form = $null; Since = $null; Small = $false; New = [bool]$env:OCUT_NEW_PC; Clicked = $false }
+$tw = @{ Last = (Get-Date); Esc = 0; List = @($env:OCUT_WINDOWS -split ' ;; ' | ForEach-Object { ($_ -split ' :: ')[0] }); Do = @($env:OCUT_WINDOWS -split ' ;; ' | ForEach-Object { ($_ -split ' :: ')[1] }); Steps = 0; At = -1; Wait = 6; Form = $null; Since = $null; Small = $false; New = [bool]$env:OCUT_NEW_PC; Clicked = $false; Tried = '' }
 $tw.Home = "$PSScriptRoot\home"; $tw.Answer = $false; $tw.Step = 0; $realBox = ${function:Show-MessageBox}
 function Show-MessageBox([object[]]$a) { if ($tw.Answer) { $s = @($a | Where-Object { $_ -isnot [System.Windows.Forms.Form] }); Log "BOX $($s[0] -replace '\s+', ' ') [$($s[2])]"; return [System.Windows.Forms.DialogResult]$(if ("$($s[2])" -like 'Yes*') { 'Yes' } else { 'OK' }) }; & $realBox $a }
 # A job that asks how to go on without a backup, as the upgrade's does, through the main window's own timer. With $Late it stops waiting by itself.
@@ -60,6 +61,11 @@ $testTimer.Add_Tick({
     if ($name -eq 'Security' -and -not $tw.Small -and -not $tw.Clicked) {
         $c = @(Get-AllControls $d); $lv = @($c | Where-Object { $_ -is [System.Windows.Forms.ListView] })[0]; if (-not $lv.Items.Count -and $sec -lt 45) { return }; $it = @($lv.Items | Where-Object { $_.Tag.Key })[0]
         if ($it) { $tw.Clicked = $true; $lv.SelectedItems.Clear(); $it.Selected = $true; $b = @($c | Where-Object { $_.Text -eq 'Hide This' })[0]; Log "HIDE $($it.Tag.Finding) | $($b.Visible) $($b.Enabled)"; $b.PerformClick(); $tw.Since = Get-Date; $tw.Wait = 3; return }
+    }
+    if ($name -in 'Settings', 'QuickSetup' -and -not $tw.Small -and $tw.Tried -notlike "*$name*") {
+        # Send test with something that is no address, and with the longest answer that can stand there.
+        $tw.Tried += " $name"; $c = @(Get-AllControls $d); $x = @($c | Where-Object { $_ -is [System.Windows.Forms.TextBox] -and $_.UseSystemPasswordChar })[0]; $x.Text = 'hello'; @($c | Where-Object { $_.Text -eq 'Send test' })[0].PerformClick()
+        $l = @($c | Where-Object { $_.Text -eq $badAlertUrl }); Log "ALERTS $name $($l.Count) $($d.Cursor -eq [System.Windows.Forms.Cursors]::Default)"; $x.Text = ''; if ($l) { $l[0].Text = 'Another program reads that bot. Make a new one for the alerts.' }; $tw.Since = Get-Date; $tw.Wait = 1; return
     }
     if ($name -eq 'Settings' -and -not $tw.Small -and -not $tw.Themed) {
         # Every theme in turn, with this window and the main one open: afterwards, both only have colors of the new one. Then back.
@@ -170,7 +176,7 @@ public static class HiddenDesktop {
         Issues = 'Show-WatchedIssues'; AddIssue = 'Read-IssueNumber $form'; Config = 'if (@(Show-ConfigHistory).Count) { throw "it asks for a restart" }'; Memory = 'if (@(Show-GatewayMemory).Count) { throw "it asks for a restart" }'
         NoBackup = "Start-AskingJob 'upgrade' 'it wasn''t done after 30 minutes. This PC may be too busy for it right now' `$false"
         NoBackupLate = "Start-AskingJob 'rollback' 'the archive at C:\Users\somebody\OpenClawBackups can''t be written because there isn''t enough space left on that drive for all of the workspaces, chats and also the da' `$true"
-        PutBack = '$was = $env:USERPROFILE; $env:USERPROFILE = $tw.Home; try { [void](Show-ConfigHistory) } finally { $env:USERPROFILE = $was }'; QuickSetup = 'Show-QuickSetup'; Tour = 'Show-Tour'; Backups = 'Show-Backups'; Settings = 'Show-SettingsDialog'; LiveLog = 'Show-LiveLogViewer'; Crashes = 'Show-CrashViewer'; Node = 'Show-NodeUpdate'
+        PutBack = '$was = $env:USERPROFILE; $env:USERPROFILE = $tw.Home; try { [void](Show-ConfigHistory) } finally { $env:USERPROFILE = $was }'; QuickSetup = 'Show-QuickSetup'; Ntfy = '$was = $script:themeDark; $script:themeDark = $true; try { [void](Request-NtfyUrl $form) } finally { $script:themeDark = $was }'; Tour = 'Show-Tour'; Backups = 'Show-Backups'; Settings = 'Show-SettingsDialog'; LiveLog = 'Show-LiveLogViewer'; Crashes = 'Show-CrashViewer'; Node = 'Show-NodeUpdate'
         Preflight = "Show-PreflightDialog '2026.12.20' 'Upgrade'"; Rollback = "Show-RollbackDialog 'Current version: OpenClaw 2026.12.19'"
         Restore = "Confirm-Restore `$form ([pscustomobject]@{ At = (Get-Date).AddDays(-3); Kind = ''; Tested = `$false; Detail = 'its database of the main agent is damaged'; Path = 'x'; Workspace = @() })"
         BringBack = "Confirm-Restore `$form ([pscustomobject]@{ At = (Get-Date).AddDays(-3); Kind = 'aside'; Tested = `$true; Detail = ''; Path = 'x'; Workspace = @() }) ([pscustomobject]@{ Version = '2026.12.19' })" }
@@ -232,6 +238,7 @@ public static class HiddenDesktop {
         $row = @($log | Where-Object { $_ -match '  MEMORY ' })[0]; Check "Gateway Memory shows both gateways, and that one grows$on" ($row -match 'The gateway uses 2\.[56] GB of memory: grows by 4\d\d MB a day' -and $row -match ';; .* \| 939 MB \| .* \| steady') "$row"
         $row = @($log | Where-Object { $_ -match '  ASKED ' }) -join ' / '; Check "no backup: Cancel ends the upgrade, and a question that waited too long closes by itself$on" ($row -match 'ASKED NoBackup Upgrade cancelled\. Nothing was changed\. ## stop ##  / .*ASKED NoBackupLate Rollback failed -- see log\. ## \w* ## $') "$row"
         $row = @($log | Where-Object { $_ -match '  LINK ' }) -join ' / '; $url = [regex]::Match([IO.File]::ReadAllText("$Repo\README.md"), '\((https://www\.paypal\.com/donate/[^)]+)\)').Groups[1].Value; Check "Donate opens the page that the README links to$on" ($url -and $row -match "  LINK $([regex]::Escape($url))$") "$row"
+        Check "Send test says so if something is no address$on" (@($log | Where-Object { $_ -match '  ALERTS (Settings|QuickSetup) 1 True$' }).Count -eq 2) (@($log | Where-Object { $_ -match '  ALERTS ' }) -join ' / ')
         $row = @($log | Where-Object { $_ -match '  THEME ' })[0]; Check "closing the settings without saving keeps the theme from before$on" ($row -match $(if ($r.Screen -eq 'small') { 'OpenClaw/True$' } else { 'Slate and teal/False$' })) "$row"
         $row = @($log | Where-Object { $_ -match '  NOTES: ' })[0]; Check "a note can be hidden and shown again$on" ($row -match "NOTES: 1 left after hiding one, 3 with it, 'Show It Again', then 2$") "$row"
         }

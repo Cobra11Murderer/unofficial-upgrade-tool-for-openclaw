@@ -22,9 +22,9 @@ function Remove-Folder([string]$Path) { for ($i = 0; $i -lt 20 -and (Test-Path -
 # A home folder of its own, with OpenClaw $Version "installed" in it.
 function New-TestHome([string]$Name, [string]$Version = '2026.12.16') {
     $h = Join-Path $Root $Name; Remove-Folder $h
-    New-Item -ItemType Directory -Force "$h\.openclaw\logs", "$h\OpenClawBackups", "$h\AppData\Roaming\npm\node_modules\openclaw", "$h\AppData\Local" | Out-Null
+    New-Item -ItemType Directory -Force "$h\.openclaw\logs", "$h\OpenClawBackups", "$h\AppData\Roaming\npm\node_modules\openclaw", "$h\AppData\Local", "$h\temp" | Out-Null
     Set-Content "$h\AppData\Roaming\npm\node_modules\openclaw\package.json" "{`"version`":`"$Version`"}"
-    $env:USERPROFILE = $h; $env:APPDATA = "$h\AppData\Roaming"; $env:LOCALAPPDATA = "$h\AppData\Local"
+    $env:USERPROFILE = $h; $env:APPDATA = "$h\AppData\Roaming"; $env:LOCALAPPDATA = "$h\AppData\Local"; $env:TEMP = $env:TMP = "$h\temp"
     $env:PATH = "$Fakes;$(Split-Path $NodeExe);$env:SystemRoot\System32;$env:SystemRoot;$env:SystemRoot\System32\WindowsPowerShell\v1.0"
     $env:FAKE_MODE = ''; $env:FAKE_GATEWAY_PID = "$h\gateway.pid"
     $h
@@ -55,7 +55,7 @@ function Import-Native {
 # The text of variables that hold a script, evaluated in order (one can be built from another).
 function Get-ScriptText([string[]]$Names) {
     $ast = [System.Management.Automation.Language.Parser]::ParseFile((Join-Path $Repo 'upgrade-gui.ps1'), [ref]$null, [ref]$null)
-    foreach ($n in @('taskSrc') + $Names) {   # that one is part of several others
+    foreach ($n in @('taskSrc', 'startFailureSrc') + $Names) {   # those are part of several others
         $a = $ast.FindAll({ param($x) $x -is [System.Management.Automation.Language.AssignmentStatementAst] -and "$($x.Left)" -eq "`$$n" }.GetNewClosure(), $true)
         if (-not $a) { throw "upgrade-gui.ps1 has no `$$n" }
         . ([scriptblock]::Create($a[0].Extent.Text))
@@ -80,12 +80,14 @@ function Start-Server([int]$Port, [string]$File = "$Root\server.txt", [string]$M
 function Stop-Server($P) { if ($P -and -not $P.HasExited) { Stop-Process -Id $P.Id -Force; [void]$P.WaitForExit(5000) } }
 # A gateway that a scheduled task starts, like the real one, as long as $Home\gateway-works exists, and
 # that "openclaw gateway stop" ends.
+# Gives up that many times first, with a report like OpenClaw's.
+function Set-GivesUp([string]$HomeDir, [int]$Times, [string]$Why) { [IO.File]::WriteAllText("$HomeDir\gives-up", (ConvertTo-Json -InputObject @{ times = $Times; why = $Why })) }
 function New-FakeGateway([string]$HomeDir, [int]$Port, [string]$Task) {
     # Started through Node, not PowerShell: on a PC whose slow cores are busy, a task that needs a second of
     # CPU to get going can take over a minute.
     $j = { param($s) ConvertTo-Json -InputObject "$s" }
     # The one that listens says so itself: a second one, started too late, can't take its place in the file.
-    Set-Content "$HomeDir\start-gateway.js" "const f = require('fs'); if (f.existsSync($(& $j "$HomeDir\gateway-works"))) { const p = require('child_process').spawn(process.execPath, [$(& $j "$Fakes\server.js"), '$Port', $(& $j "$HomeDir\gateway.txt"), '', $(& $j "$HomeDir\gateway.pid")], { detached: true, stdio: 'ignore', windowsHide: true }); p.unref(); }"
+    Set-Content "$HomeDir\start-gateway.js" "const f = require('fs'), g = $(& $j "$HomeDir\gives-up"), d = $(& $j "$HomeDir\.openclaw\logs\stability"); if (f.existsSync(g)) { const s = JSON.parse(f.readFileSync(g, 'utf8')); if (s.times-- > 0) { f.writeFileSync(g, JSON.stringify(s)); f.mkdirSync(d, { recursive: true }); f.writeFileSync(d + '/openclaw-stability-' + new Date().toISOString().replace(/[:.]/g, '-') + '-123-gateway.startup_failed.json', JSON.stringify({ error: { message: s.why } })); process.exit(0); } } if (f.existsSync($(& $j "$HomeDir\gateway-works"))) { const p = require('child_process').spawn(process.execPath, [$(& $j "$Fakes\server.js"), '$Port', $(& $j "$HomeDir\gateway.txt"), '', $(& $j "$HomeDir\gateway.pid")], { detached: true, stdio: 'ignore', windowsHide: true }); p.unref(); }"
     Set-Content "$HomeDir\gateway-works" 1
     New-TestTask $Task 'conhost.exe' "--headless `"$NodeExe`" `"$HomeDir\start-gateway.js`""
 }
@@ -125,7 +127,10 @@ function Initialize-Watchdog([hashtable]$Replace = @{}) {
     $script:wdState = "$env:USERPROFILE\.openclaw\watchdog-state.json"; $script:posts = "$env:USERPROFILE\posts.txt"
     # Started without the test's own folders, a copy would write to the real watchdog's files: it refuses.
     $own = '$logDir   = "$env:USERPROFILE\.openclaw\logs"'
-    Copy-Script 'gateway-watchdog.ps1' $script:wd ($Replace + @{ $own = "if (-not `$SpeedProbe -and `$env:USERPROFILE -ne '$env:USERPROFILE') { throw 'a test copy, started outside its test folder' }; $own" })
+    # When this PC was started doesn't matter to a test, only what it writes to sign-ins.txt.
+    $sign = 'function Get-SignIns([double]$Days) {'
+    Copy-Script 'gateway-watchdog.ps1' $script:wd ($Replace + @{ $own = "if (-not `$SpeedProbe -and `$env:USERPROFILE -ne '$env:USERPROFILE') { throw 'a test copy, started outside its test folder' }; $own"
+        $sign = "$sign return @(Get-Content `"`$env:USERPROFILE\sign-ins.txt`" -ErrorAction SilentlyContinue | ForEach-Object { [datetime]`$_ } | Where-Object { `$_ -gt (Get-Date).AddDays(-`$Days) })" })
     if (-not (Test-Path -LiteralPath $script:wdLog)) { New-Item -ItemType File $script:wdLog | Out-Null }
     if (-not (Test-Path "$env:USERPROFILE\.openclaw\upgrade-tool-issues.json")) { Set-Content "$env:USERPROFILE\.openclaw\upgrade-tool-issues.json" '{"issues":[]}' }
 }

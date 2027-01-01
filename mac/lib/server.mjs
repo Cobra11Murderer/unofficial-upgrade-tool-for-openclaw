@@ -4,7 +4,7 @@
 // that is different every time. The address that opens the page holds another one that works only once, since other users
 // of the Mac can see it in the list of programs for a moment. Requests must name this address (a foreign name that
 // points here is refused), and anything that changes something must come from the page itself.
-import { spawn } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
@@ -12,7 +12,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { backupDir, forgetPath, openclaw, readJson, tilde, toolDir } from './system.mjs';
 import { startJob } from './job.mjs';
-import { checkBefore, goBackList, listBackups, probe, readStatus } from './status.mjs';
+import { checkRestore, deleteBackup, restoreChoices } from './restore.mjs';
+import { checkBefore, goBackList, probe, readHoles, readStatus } from './status.mjs';
 import { forgetReleases, getJson, releaseNotes } from './releases.mjs';
 import { isNewer } from './versions.mjs';
 
@@ -21,6 +22,17 @@ const ui = fileURLToPath(new URL('../ui/', import.meta.url));
 const pages = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'], '/icon.png': ['icon.png', 'image/png'] };
 const windowFile = () => path.join(toolDir(), 'window.json');
 const versionLike = v => typeof v === 'string' && /^\d{1,6}\.\d{1,6}\.\d{1,6}(-[0-9A-Za-z.-]{1,40})?$/.test(v);
+
+// The folder that holds this tool's app, or '' if it doesn't run from one. Only an app can be replaced from its window:
+// by install.sh, which every app brings along and which says why if it can't.
+const installer = fileURLToPath(new URL('../install.sh', import.meta.url));
+export function ownApps(file = installer) { const i = file.indexOf('/Upgrade Tool for OpenClaw.app/Contents/'); return i > 0 && fs.existsSync(file) ? file.slice(0, i) : ''; }
+function replaceApp(apps) {
+  return new Promise((ok, no) => execFile('/bin/sh', [installer], { env: { ...process.env, OCUT_APPS: apps }, cwd: '/', timeout: 600000 }, (e, out, err) => {
+    const app = /^Installed: (.+)$/m.exec(out)?.[1];
+    if (e || !app) no(new Error(err.trim().split('\n').at(-1) || e?.message || "The installer didn't say where the app is.")); else ok(app);
+  }));
+}
 
 export function openInBrowser(target) {
   if (process.env.OCUT_NO_BROWSER) return;
@@ -48,24 +60,28 @@ export async function openWindow() {
 
 export async function serve({ idleMs = 90000 } = {}) {
   const key = randomBytes(24).toString('hex'), watchers = new Set();
-  let job = null, status = null, reading = null, quietSince = Date.now(), newTool = '';
+  let job = null, status = null, reading = null, quietSince = Date.now(), newTool = '', updating = false;
   const same = given => { const a = Buffer.from(String(given ?? '')), b = Buffer.from(key); return a.length === b.length && timingSafeEqual(a, b); };
   const tickets = new Set(), ticket = () => { const t = randomBytes(24).toString('hex'); tickets.add(t); if (tickets.size > 20) tickets.delete([...tickets][0]); return t; };
   const send = (event, data) => { for (const w of watchers) w.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`); };
 
   const refresh = () => (reading ??= (async () => {
-    send('reading', true);
+    send('reading', true); const had = status;
     try { status = await readStatus(); } catch (e) { status = { ...(status ?? {}), problem: 'silent', why: e.message }; }
     finally { reading = null; }
+    // The lists of known holes come from the internet, so nothing waits for them. Until then, the last answer holds.
+    const now = status; if (had?.holes && had.installed === now.installed) now.holes = had.holes;
+    // One of the two lists can know fewer than both did a moment ago.
+    readHoles(now).then(h => { if (h && status === now && (h.sure || h.list.length >= (now.holes?.list.length ?? 0))) { now.holes = h; send('status', now); } }).catch(() => {});
     send('status', status); send('reading', false);
     return status;
   })());
   const begin = (kind, options) => {
-    if (job && !job.outcome) return false;
+    if (updating || (job && !job.outcome)) return false;
     job = startJob(kind, options);
     const show = () => send('job', job.view());
     job.on('change', show); job.on('line', l => send('line', l));
-    job.on('end', () => { show(); quietSince = Date.now(); refresh(); send('backups', listBackups()); });
+    job.on('end', () => { show(); quietSince = Date.now(); refresh(); send('backups', restoreChoices()); });
     send('clear', null); show();
     return true;
   };
@@ -76,6 +92,20 @@ export async function serve({ idleMs = 90000 } = {}) {
     if (p.up !== status.gateway.up || p.ready !== status.gateway.ready) { Object.assign(status.gateway, p); send('status', status); }
   }, 5000);
 
+  // The new app closes this window and opens its own (see openWindow).
+  async function updateTool() {
+    const apps = ownApps();
+    if (!apps) throw new Error("This copy of the tool isn't an app, so it can't replace itself.");
+    if (updating || (job && !job.outcome)) throw new Error('Something is still running. Try again when it is done.');
+    updating = true;
+    try {
+      const app = await replaceApp(apps);
+      const p = spawn(path.join(app, 'Contents/MacOS/launch'), ['open'], { detached: true, stdio: 'ignore', cwd: '/', env: { ...process.env, OCUT_NODE: process.execPath } });
+      p.on('error', () => {}); p.unref();
+      return { ok: true };
+    } finally { updating = false; quietSince = Date.now(); }
+  }
+
   const actions = {
     ticket: () => ({ ticket: ticket() }),
     refresh: () => { forgetPath(); forgetReleases(); refresh(); return {}; },
@@ -83,6 +113,9 @@ export async function serve({ idleMs = 90000 } = {}) {
     choices: async () => ({ list: await goBackList(status ?? await refresh()) }),
     notes: b => { if (!versionLike(b.version)) throw new Error('no such version'); return releaseNotes(b.version); },
     upgrade: b => ({ started: begin('upgrade', { to: versionLike(b.to) ? b.to : '' }) }),
+    checkrestore: async b => ({ checks: checkRestore(status ?? await refresh(), String(b.name)).checks }),
+    restore: b => { const name = String(b.name); if (!restoreChoices().some(c => c.name === name)) throw new Error('no such backup'); return { started: begin('restore', { name }) }; },
+    deletebackup: b => { if (job && !job.outcome) throw new Error('Something is still running. Try again when it is done.'); try { deleteBackup(String(b.name)); } finally { send('backups', restoreChoices()); } return {}; },
     back: b => { if (!versionLike(b.to)) throw new Error('no such version'); return { started: begin('back', { to: b.to }) }; },
     backup: () => ({ started: begin('backup') }), repair: () => ({ started: begin('repair') }),
     restart: () => ({ started: begin('restart') }), start: () => ({ started: begin('start') }), stop: () => ({ started: begin('stop') }),
@@ -91,7 +124,8 @@ export async function serve({ idleMs = 90000 } = {}) {
     // OpenClaw opens its page itself, signed in. What it prints holds the key for that, so it isn't kept.
     dashboard: () => { openclaw(['dashboard'], { timeoutMs: 60000 }); return {}; },
     folder: b => { const d = b.which === 'logs' ? path.join(toolDir(), 'logs') : backupDir(); if (fs.existsSync(d)) openInBrowser(d); return { ok: fs.existsSync(d) }; },
-    quit: () => { if (job && !job.outcome) return { ok: false }; setTimeout(close, 200); return { ok: true }; },
+    updatetool: updateTool,
+    quit: () => { if (updating || (job && !job.outcome)) return { ok: false }; setTimeout(close, 200); return { ok: true }; },
   };
 
   const server = http.createServer(async (q, a) => {
@@ -112,7 +146,7 @@ export async function serve({ idleMs = 90000 } = {}) {
       if (q.method === 'GET' && u.pathname === '/api/hello') return reply(200, { tool: 'openclaw-upgrade-tool', version, pages: watchers.size });
       if (q.method === 'GET' && u.pathname === '/api/events') {
         a.writeHead(200, { 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store', Connection: 'keep-alive' });
-        a.write(`event: hello\ndata: ${JSON.stringify({ version, newTool, status, reading: !!reading, job: job?.view() ?? null, log: job?.log.slice(-800) ?? [], backups: listBackups(), backupDir: tilde(backupDir()) })}\n\n`);
+        a.write(`event: hello\ndata: ${JSON.stringify({ version, newTool, canUpdate: !!ownApps(), status, reading: !!reading, job: job?.view() ?? null, log: job?.log.slice(-800) ?? [], backups: restoreChoices(), backupDir: tilde(backupDir()) })}\n\n`);
         watchers.add(a); q.on('close', () => { watchers.delete(a); quietSince = Date.now(); });
         return;
       }
@@ -134,7 +168,7 @@ export async function serve({ idleMs = 90000 } = {}) {
   let closed; const whenClosed = new Promise(r => { closed = r; });
   // Without a page, and with nothing to do, this program ends by itself. A page that was closed during an upgrade
   // doesn't stop the upgrade.
-  const idle = setInterval(() => { if (!watchers.size && (!job || job.outcome) && !reading && Date.now() - quietSince > idleMs) close(); }, Math.min(idleMs, 5000));
+  const idle = setInterval(() => { if (!watchers.size && (!job || job.outcome) && !reading && !updating && Date.now() - quietSince > idleMs) close(); }, Math.min(idleMs, 5000));
   function close() {
     clearInterval(look); clearInterval(idle); send('bye', null); for (const w of watchers) w.end();
     try { if (readJson(fs.readFileSync(windowFile(), 'utf8'))?.key === key) fs.rmSync(windowFile(), { force: true }); } catch {}
@@ -142,6 +176,7 @@ export async function serve({ idleMs = 90000 } = {}) {
   }
   refresh();
   getJson(`${process.env.OCUT_GITHUB_URL || 'https://api.github.com'}/repos/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/releases/latest`)
-    .then(r => { const v = String(r.tag_name ?? '').replace(/^v/, ''); if (isNewer(v, version)) { newTool = v; send('newtool', v); } }).catch(() => {});
+    // The Windows version comes out first. Until there's one for macOS, nothing is new here.
+    .then(r => { const v = String(r.tag_name ?? '').replace(/^v/, ''); if (isNewer(v, version) && r.assets?.some(f => f.name?.startsWith('OpenClawUpgradeTool-mac-'))) { newTool = v; send('newtool', v); } }).catch(() => {});
   return { get url() { return `http://127.0.0.1:${port}/?key=${ticket()}`; }, port, key, close, whenClosed, get job() { return job; } };
 }

@@ -5,6 +5,7 @@ const el = (tag, text, cls) => { const e = document.createElement(tag); if (text
 const show = (e, on) => { e.hidden = !on; };
 const time = ms => { const s = Math.max(0, Math.round(ms / 1000)); return s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${String(s % 60).padStart(2, '0')}s`; };
 const size = b => b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : `${Math.max(1, Math.round(b / 1e6))} MB`;
+const day = at => new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 const busy = () => !!state.job && !state.job.outcome;
 
 async function ask(what, body = {}) {
@@ -17,7 +18,7 @@ async function ask(what, body = {}) {
 function draw() {
   const s = state.status, g = s?.gateway, line = $('gateway'), hint = [];
   let look = '', text = 'Looking for OpenClaw...';
-  if (state.closed) { look = 'bad'; text = 'The tool has ended. Open it again to go on.'; }
+  if (state.closed) { look = 'bad'; text = state.updated ? 'The new version of this tool has a tab of its own. This one can be closed.' : 'The tool has ended. Open it again to go on.'; }
   else if (s?.problem === 'none') { look = 'bad'; text = 'OpenClaw was not found on this Mac.'; hint.push("If you have just installed it, open a new Terminal window, check that the command openclaw works there, and click Refresh. OpenClaw's guide to installing it: docs.openclaw.ai/install"); }
   else if (s?.problem === 'app') { look = 'warn'; text = "Only OpenClaw's own Mac app was found."; hint.push('It brings its own gateway and updates itself, so there is nothing to do here.'); }
   else if (s?.problem) { look = 'bad'; text = "OpenClaw's command doesn't answer."; hint.push(s.why || ''); }
@@ -39,6 +40,8 @@ function draw() {
   }
   $('hint').textContent = hint.filter(Boolean).join(' '); show($('hint'), hint.length > 0);
 
+  const holes = s?.installed ? s.holes : null; show($('holes'), !!holes?.text); $('holes').querySelector('span').textContent = holes?.text ?? ''; show($('which-holes'), !!holes?.list.length);
+
   const can = !!g && !g.byApp && !busy() && !state.closed;
   const none = !!s && !s.update; show($('upgrade'), !none); show($('check'), !none);
   $('upgrade').textContent = s?.update ? `Upgrade to ${s.latest}` : 'Upgrade'; $('upgrade').disabled = !can || !s.update;
@@ -47,10 +50,16 @@ function draw() {
   $('dashboard').disabled = !g?.up || state.closed; $('refresh').disabled = state.reading || state.closed; $('refresh').textContent = state.reading ? 'Looking...' : 'Refresh';
   show($('repair-box'), !!s?.repair || ['unsure'].includes(state.job?.outcome) || /repair/.test(state.job?.message ?? ''));
   $('back-to').disabled = !can; $('back').disabled = !can || !$('back-to').value;
-  const b = state.backups;
-  const newest = b.length ? new Date(b[0].at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' }) : '';
+  const b = state.backups.filter(x => !x.folder), pick = $('put-back-what'), names = state.backups.map(x => x.name).join();
+  if (pick.dataset.names !== names) {
+    const had = pick.value; pick.dataset.names = names;
+    pick.replaceChildren(new Option('Choose a backup', ''), ...state.backups.map(x => new Option(x.folder ? `Before the restore of ${day(x.at)}` : `${day(x.at)} (${size(x.bytes)})`, x.name)));
+    pick.value = state.backups.some(x => x.name === had) ? had : '';
+  }
+  pick.disabled = !state.backups.length || busy() || state.closed; $('delete-backup').disabled = pick.disabled || !pick.value; $('put-back').disabled = $('delete-backup').disabled || !can;
+  const newest = b.length ? day(b[0].at) : '';
   $('backups').textContent = !b.length ? 'None yet. An upgrade makes one first.' : b.length === 1 ? `One backup (${size(b[0].bytes)}) from ${newest}.` : `${b.length} backups, ${size(b.reduce((n, x) => n + x.bytes, 0))} in all. The newest is from ${newest}.`;
-  $('backup-folder').disabled = !b.length || state.closed;
+  $('backup-folder').disabled = !state.backups.length || state.closed;
   if (can && state.choicesFor !== s.installed) { state.choicesFor = s.installed; choices(); }
 }
 
@@ -81,7 +90,7 @@ function addLines(lines) {
 // The card under the version: results of a check, or release notes.
 function report(title, { checks, text, go, waiting } = {}) {
   $('report-title').textContent = title; show($('report'), true);
-  $('checks').replaceChildren(...(checks ?? []).map(c => { const li = el('li'); li.append(el('b', { ok: 'OK', warn: 'Note', stop: 'Stop' }[c.level], { ok: 'good', warn: 'warn', stop: 'bad' }[c.level]), el('span', c.text)); return li; }));
+  $('checks').replaceChildren(...(checks ?? []).map(c => { const li = el('li'), t = el('span', c.text); li.append(el('b', c.label ?? { ok: 'OK', warn: 'Note', stop: 'Stop' }[c.level], { ok: 'good', warn: 'warn', stop: 'bad' }[c.level]), t); if (c.link) { const a = el('a', 'More'); a.href = c.link; a.target = '_blank'; a.rel = 'noreferrer'; t.append(' ', a); } return li; }));
   show($('report-text'), text != null); $('report-text').textContent = text ?? ''; $('report-text').scrollTop = 0;
   show($('report-go'), !!go); if (go) { $('report-go').textContent = go.label; $('report-go').onclick = () => { show($('report'), false); go.run(); }; }
   $('report').setAttribute('aria-busy', String(!!waiting));
@@ -98,6 +107,18 @@ async function check(kind, to) {
     report(stop ? `${name} isn't possible right now` : name, { checks: r.checks, go: stop ? null : { label: kind === 'back' ? `Go back to ${r.to}` : `Upgrade to ${r.to}`, run: () => ask(kind, { to: r.to }).catch(oops) } });
   } catch (e) { if (mine === asked) report(`${name}: the check didn't work`, { text: e.message }); }
 }
+async function checkPutBack() {
+  const mine = ++asked, pick = $('put-back-what'), name = pick.value, title = `Putting back: ${pick.selectedOptions[0].text}`;
+  try {
+    const { checks } = await ask('checkrestore', { name });
+    if (mine === asked) report(title, { checks, go: checks.some(c => c.level === 'stop') ? null : { label: 'Put it back', run: () => { pick.value = ''; draw(); ask('restore', { name }).catch(oops); } } });
+  } catch (e) { if (mine === asked) oops(e); }
+}
+function askDelete() {
+  asked++; const pick = $('put-back-what'), name = pick.value, x = state.backups.find(b => b.name === name);
+  report(`Delete: ${pick.selectedOptions[0].text}`, { checks: [{ level: 'warn', text: `${x.folder ? "That is OpenClaw's data from before the restore, with its settings, keys and chats." : state.backups.filter(b => !b.folder).length === 1 ? 'That is your only backup.' : 'Your other backups stay.'} It is deleted for good, not moved to the Trash.` }],
+    go: { label: 'Delete for good', run: () => { pick.value = ''; draw(); ask('deletebackup', { name }).catch(oops); } } });
+}
 async function choices() {
   try {
     const { list } = await ask('choices'), pick = $('back-to');
@@ -109,13 +130,17 @@ const oops = e => report("That didn't work", { text: e.message });
 $('refresh').onclick = () => { state.choicesFor = ''; ask('refresh').catch(oops); };
 $('upgrade').onclick = () => { show($('report'), false); ask('upgrade', { to: state.status.latest }).catch(oops); };
 $('check').onclick = () => check('upgrade', state.status.latest);
-$('back-to').onchange = draw;
+$('back-to').onchange = draw; $('put-back-what').onchange = draw; $('put-back').onclick = checkPutBack; $('delete-backup').onclick = askDelete;
 $('back').onclick = () => check('back', $('back-to').value);
 $('notes').onclick = async () => {
   const mine = ++asked, v = state.status.latest;
   report(`What's new in ${v}: loading...`, { waiting: true });
   try { const n = await ask('notes', { version: v }); if (mine === asked) report(`What's new in ${v}${n.day ? `, ${n.day}` : ''}`, { text: n.text || 'This release has no notes.' }); }
   catch (e) { if (mine === asked) report(`What's new in ${v}`, { text: `The notes couldn't be loaded: ${e.message}` }); }
+};
+$('which-holes').onclick = () => {
+  asked++; const s = state.status, h = s.holes;
+  report(`Known security holes in OpenClaw ${s.installed}`, { checks: h.list.map(x => ({ level: ['critical', 'high'].includes(x.severity) ? 'stop' : 'warn', label: x.severity[0].toUpperCase() + x.severity.slice(1), text: `${x.title.replace(/([^.!?])$/, '$1.')}${h.to ? ` ${x.closed ? `Closed in ${h.to}.` : `Not closed in ${h.to}.`}` : ''}`, link: `https://github.com/openclaw/openclaw/security/advisories/${x.id}` })) });
 };
 $('report-close').onclick = () => { asked++; show($('report'), false); };
 for (const b of document.querySelectorAll('[data-do]')) b.onclick = () => ask(b.dataset.do).catch(oops);
@@ -130,7 +155,7 @@ const events = new EventSource('/api/events');
 const on = (name, f) => events.addEventListener(name, e => f(JSON.parse(e.data)));
 on('hello', h => {
   Object.assign(state, { status: h.status, reading: h.reading, job: h.job, backups: h.backups, closed: false });
-  $('tool-version').textContent = `v${h.version}`; newTool(h.newTool);
+  $('tool-version').textContent = `v${h.version}`; state.canUpdate = h.canUpdate; newTool(h.newTool);
   $('log').textContent = ''; addLines(h.log); drawJob(); draw();
 });
 on('status', s => { state.status = s; draw(); });
@@ -143,4 +168,10 @@ on('newtool', v => newTool(v));
 on('bye', () => { state.closed = true; events.close(); draw(); });
 events.onerror = () => { if (events.readyState === EventSource.CLOSED || !state.job || state.job.outcome) { state.closed = true; draw(); } };
 events.onopen = () => { state.closed = false; };
-function newTool(v) { const a = $('new-tool'); show(a, !!v); a.textContent = v ? `Version ${v} of this tool is out` : ''; }
+function newTool(v) { const a = $('new-tool'); show(a, !!v); show($('update-tool'), !!v && state.canUpdate); a.textContent = v ? `Version ${v} of this tool is out` : ''; }
+$('update-tool').onclick = async () => {
+  const b = $('update-tool'); b.disabled = true; asked++;
+  report('Updating this tool: downloading and checking the new version...', { waiting: true });
+  try { await ask('updatetool'); state.updated = true; report('This tool is up to date', { text: 'The new version opens in a new tab in a moment. This page can be closed.' }); }
+  catch (e) { report("This tool couldn't be updated", { text: `${e.message}\n\nThe version you have still works. The new one can also be downloaded: click "${$('new-tool').textContent}" below.` }); b.disabled = false; }
+};

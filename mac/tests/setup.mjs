@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const temp = os.tmpdir();   // each test gets a folder for temporary files of its own in here
 export async function setup(state = {}) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ocut-test-')), file = path.join(dir, 'state.json');
+  const dir = fs.mkdtempSync(path.join(temp, 'ocut-test-')), file = path.join(dir, 'state.json');
   const read = () => { for (let i = 0; ; i++) try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { if (i > 20) throw e; } };
   const set = change => fs.writeFileSync(file, JSON.stringify({ ...read(), ...change }));
   const web = {
@@ -23,7 +24,7 @@ export async function setup(state = {}) {
     if (q.url.includes('/advisories/bulk')) return web.npmHoles ? json(web.npmHoles) : json({}, 500);
     if (q.url.includes('/security-advisories')) return web.advisories ? json(web.advisories) : json({}, 403);
     if (q.url.includes('/releases/tags/')) return json({ body: web.body, published_at: '2026-12-28T10:00:00Z' });
-    if (q.url.includes('/releases/latest')) return json({ tag_name: web.tool ?? 'v0.0.1' });
+    if (q.url.includes('/releases/latest')) return json({ tag_name: web.tool ?? 'v0.0.1', assets: web.toolFiles ?? [{ name: 'OpenClawUpgradeTool-mac-9.9.9.zip' }] });
     if (q.url === '/dist/index.json') return json(web.node);
     json({}, 404);
   });
@@ -41,7 +42,8 @@ export async function setup(state = {}) {
   let busy = false; const timer = setInterval(async () => { if (busy) return; busy = true; try { await follow(); } catch {} busy = false; }, 15);
   await new Promise(r => server.listen(0, '127.0.0.1', r));
   const at = `http://127.0.0.1:${server.address().port}`;
-  Object.assign(process.env, { FAKE: dir, HOME: dir, OCUT_OPENCLAW: fileURLToPath(new URL('./fakes/openclaw.mjs', import.meta.url)), OCUT_DATA: path.join(dir, 'tool'), OCUT_BACKUPS: path.join(dir, 'backups'),
+  fs.mkdirSync(path.join(dir, 'tmp'));
+  Object.assign(process.env, { FAKE: dir, HOME: dir, TMPDIR: path.join(dir, 'tmp'), TMP: path.join(dir, 'tmp'), TEMP: path.join(dir, 'tmp'), OCUT_OPENCLAW: fileURLToPath(new URL('./fakes/openclaw.mjs', import.meta.url)), OCUT_DATA: path.join(dir, 'tool'), OCUT_BACKUPS: path.join(dir, 'backups'),
     OPENCLAW_STATE_DIR: path.join(dir, '.openclaw'), OCUT_NO_BROWSER: '1', OCUT_PLAIN_PATH: '1', OCUT_NPM_URL: at, OCUT_GITHUB_URL: at, OCUT_RAW_URL: at, OCUT_NODE_URL: at });
   fs.mkdirSync(path.join(dir, '.openclaw', 'state'), { recursive: true });
   const { limits } = await import('../lib/job.mjs'), { forgetReleases } = await import('../lib/releases.mjs');

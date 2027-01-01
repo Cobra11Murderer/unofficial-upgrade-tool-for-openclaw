@@ -199,10 +199,17 @@ jobs:
         with:
           name: mac-app
           path: dist
+      - name: Checksums
+        # install.sh reads them from here when GitHub's list doesn't answer (60 requests an hour for one address).
+        run: |
+          sha256sum *.pkg *.zip > SHA256SUMS-mac.txt
+          cat SHA256SUMS-mac.txt
+        working-directory: dist
       - name: Attach the Mac app to the release
         uses: softprops/action-gh-release@v2
         with:
           files: |
             dist/*.pkg
             dist/*.zip
+            dist/SHA256SUMS-mac.txt
           fail_on_unmatched_files: true

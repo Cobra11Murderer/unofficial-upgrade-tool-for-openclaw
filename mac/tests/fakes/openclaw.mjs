@@ -1,6 +1,7 @@
 // A stand-in for the openclaw command. What it is and does stands in $FAKE/state.json. All of it is invented; only the
 // shape of the answers follows OpenClaw 2026.12.
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 const file = path.join(process.env.FAKE, 'state.json'), args = process.argv.slice(2);
 const read = () => JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -21,7 +22,7 @@ else if (is('gateway', 'status')) {
   if (args[1] === 'stop' && s.stop === 'old' && args.includes('--force')) { err("error: unknown option '--force'"); await quit(1); }
   if (args[1] === 'stop' && s.stop !== 'old' && !args.includes('--force')) { err('This stops a running gateway. Use --force if you mean it.'); await quit(1); }
   if (args[1] === 'stop' && s.stop === 'fails') { err('the service manager refused'); await quit(1); }
-  if (s.noStart && args[1] !== 'stop') { err('the gateway did not come up'); await quit(1); }
+  if (args[1] !== 'stop' && (s.noStart || (s.badBackup && /then/.test(fs.readFileSync(path.join(process.env.OPENCLAW_STATE_DIR, 'openclaw.json'), 'utf8'))))) { err('the gateway did not come up'); await quit(1); }
   save({ up: args[1] !== 'stop', ...(s.trial && args[1] !== 'stop' ? { installed: s.trial, running: s.trial, trial: '', last: run({ after: { version: s.trial }, downtimeMs: 4000 }), activeRun: null } : { running: s.installed }) });
 } else if (is('update', 'status')) {
   if (s.noise) out('Warning: something harmless');
@@ -51,7 +52,24 @@ else if (is('gateway', 'status')) {
   if (s.backup === 'old' && args.includes('--exclude-migration-backups')) { err("error: unknown option '--exclude-migration-backups'"); await quit(1); }
   await wait(slow * 10);
   if (s.backup === 'fails' || s.backup === 'fails once') { if (s.backup === 'fails once') save({ backup: 'ok' }); err('Backup progress: stage=x'); err('Error: a file changed while it was read'); await quit(1); }
+  if (s.backup === 'hangs') {
+    const { DatabaseSync } = await import('node:sqlite'), half = path.join(after('--output'), '.openclaw-backup-publish-1'), copy = path.join(os.tmpdir(), `openclaw-backup-owned-${crypto.randomUUID()}`);
+    for (const d of [half, copy]) fs.mkdirSync(d); fs.writeFileSync(path.join(half, 'archive.tar.gz.tmp'), 'half'); fs.writeFileSync(path.join(copy, 'config-0'), 'keys');
+    const own = new DatabaseSync(path.join(copy, 'owner.sqlite')); own.exec('BEGIN EXCLUSIVE'); save({ hangs: copy }); await wait(600000); own.close();
+  }
   const archivePath = path.join(after('--output'), `${new Date().toISOString().replace(/:/g, '-')}-openclaw-backup.tar.gz`);
   fs.writeFileSync(archivePath, 'x'.repeat(5000)); out({ archivePath, verified: s.backup !== 'unverified' });
+} else if (is('backup', 'restore')) {
+  if (s.restore === 'old') { err("error: unknown command 'restore'"); await quit(1); }
+  const to = after('--target'), root = '2026-12-30T10-00-00.000-06-00-openclaw-backup', live = s.madeFor ?? process.env.OPENCLAW_STATE_DIR, state = `${root}/payload/posix/home/.openclaw`;
+  fs.mkdirSync(to);
+  if (s.restore === 'hangs') { save({ hangs: to }); await wait(600000); }
+  if (s.restore === 'bad') { fs.rmSync(to, { recursive: true }); out({ ok: false, error: { message: 'Backup archive verification failed: the archive is cut off' } }); await quit(1); }
+  const put = (f, text) => { fs.mkdirSync(path.dirname(path.join(to, state, f)), { recursive: true }); fs.writeFileSync(path.join(to, state, f), text); };
+  for (const [f, text] of Object.entries(s.holds ?? { 'openclaw.json': 'then' })) put(f, text);
+  const assets = [{ kind: s.restore === 'part' ? 'config' : 'state', sourcePath: live, archivePath: state }, ...(s.outside ? [{ kind: 'workspace', sourcePath: s.outside, archivePath: `${root}/payload/x` }] : [])];
+  fs.writeFileSync(path.join(to, root, 'manifest.json'), JSON.stringify({ schemaVersion: 1, createdAt: '2026-12-30T16:00:00Z', archiveRoot: root, runtimeVersion: s.madeBy ?? s.installed, paths: { stateDir: s.calledLive ?? live }, assets }));
+  out({ ok: true, archiveRoot: root, targetPath: to });
+} else if (is('doctor')) { save({ doctor: process.env.OPENCLAW_SERVICE_REPAIR_POLICY ?? 'none', doctorSaw: fs.readFileSync(path.join(process.env.OPENCLAW_STATE_DIR, 'openclaw.json'), 'utf8') }); if (s.doctorFails) await quit(1);
 } else if (is('dashboard')) out(`http://127.0.0.1:${s.port}/#token=very-secret`);
 else { err(`unknown command ${args.join(' ')}`); await quit(1); }

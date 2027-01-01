@@ -43,14 +43,21 @@ Invoke-Tests {
     $x = @(& $row 'gwleft'); Check 'a second gateway task whose program is gone, and not one whose program is there' ($x.Count -eq 1 -and $x[0].Finding -like "*'$task (gone)'*" -and $x[0].Detail -like '*not there\gateway.cmd*') "$(& $show) $($x.Finding)"
     $x = @(& $row 'config'); Check "a check of the settings that didn't work isn't a fault in them" ($x.Count -eq 1 -and $x[0].Status -eq 'WARN' -and $x[0].Finding -like "*couldn't check*") (& $show)
     $x = @(& $row 'blocked'); Check 'a file of its own that Windows blocked, and no others' ($x.Count -eq 1 -and $x[0].Finding -like '*vec0.dll.' -and $x[0].Detail -notmatch 'b\.dll') "$(& $show) $($x.Finding)"
-    $env:FAKE_CONFIG = 'gateway.port: expected a number'; $script:blocked = @(); Remove-TaskQuick "$task (gone)"; & $start $NodeExe; $rows = @(& $diag)
+    $env:FAKE_CONFIG = 'gateway.port: expected a number'; $script:blocked = @(); Remove-TaskQuick "$task (gone)"; & $start $NodeExe
+    $sf = "$oc\watchdog-state.json"; $sWas = $(if (Test-Path $sf) { [IO.File]::ReadAllText($sf) }); Save-Json @{ lastUp = (Get-Date).AddMinutes(-5).ToString('o') } $sf
+    $sd = "$oc\logs\stability"; New-Item -ItemType Directory -Force $sd | Out-Null; Set-Content "$sd\openclaw-stability-2026-01-01T00-00-00-1-gateway.startup_failed.json" '{"error":{"message":"unexpected state: NeedsLogin"}}'; $rows = @(& $diag); $g = @(& $row 'gateway')[0]
+    Check 'the gateway gave up by itself: when, why, and whether another try helps' ($g.Status -eq 'FAIL' -and $g.Finding -match "^Down: it gave up at \d\d:\d\d while it was starting\. Tailscale isn't signed in\.$" -and $g.Detail -match 'only stay up once' -and $g.Fix -eq 'start-gateway') "$($g.Finding) $($g.Detail)"
     Check 'real faults in the settings are still shown as such' (@(& $row 'config')[0].Status -eq 'FAIL' -and @(& $row 'config')[0].Detail -match 'expected a number') (& $show)
     Check 'a mistake in the settings leads to Config History' (@(& $row 'config')[0].Fix -eq 'ui-config') "$(@(& $row 'config')[0].Fix)"
     Check 'and none of the others without a reason' (-not (@(& $row 'gwnode') + @(& $row 'gwleft') + @(& $row 'blocked') + @(& $row 'managed'))) (& $show); $env:FAKE_CONFIG = ''
 
-    $sf = "$h\.openclaw\watchdog-state.json"; $sWas = $(if (Test-Path $sf) { [IO.File]::ReadAllText($sf) }); Save-Json @{ configChangedAt = (Get-Date).AddDays(-2).ToString('o'); configChange = 'gateway.port'; memoryAt = (Get-Date).AddMinutes(-4).ToString('o'); memoryMB = 3072; memoryLimitGB = 2.5 } $sf; $rows = @(& $diag); $c = @(& $row 'config')[0]; $m = @(& $row 'memory')[0]
+    Save-Json @{ configChangedAt = (Get-Date).AddDays(-2).ToString('o'); configChange = 'gateway.port'; memoryAt = (Get-Date).AddMinutes(-4).ToString('o'); memoryMB = 3072; memoryLimitGB = 2.5 } $sf
+    Set-Content "$h\index.js" 'setTimeout(() => {}, 120000)'; $b = Start-Process $NodeExe -ArgumentList "`"$h\index.js`"", 'gateway' -PassThru -WindowStyle Hidden; Add-Proc $b; $born = $b.StartTime.ToUniversalTime(); & $write $born.AddSeconds(2) $born
+    Check 'a gateway that has not answered yet' ($null -eq (Get-GatewayAnswered $b.Id) -and $null -eq (Get-GatewayAnswered 0)); $x = Read-Json $sf; $x | Add-Member answered $b.Id; $x | Add-Member lastUp (Get-Date).AddMinutes(-7).ToString('o'); Save-Json $x $sf; $rows = @(& $diag); $g = @(& $row 'gateway')[0]
+    Check "a gateway that answered before isn't called starting" ($g.Status -eq 'WARN' -and $g.Finding -match '^The gateway has stopped answering\. It last did at \d\d:\d\d\.$' -and $g.Detail -match "it isn't starting") "$($g.Finding) $($g.Detail)"; Stop-Process -Id $b.Id -Force; Remove-Item $lock; $c = @(& $row 'config')[0]; $m = @(& $row 'memory')[0]
     Check 'settings that are fine: when they changed last, and what' ($c.Status -eq 'OK' -and $c.Finding -like '*last changed*' -and $c.Detail -match ': gateway\.port\.') "$($c.Status) $($c.Finding) $($c.Detail)"
     Check 'a gateway that uses more memory than it should' ($m.Status -eq 'WARN' -and $m.Finding -eq 'The gateway uses 3.0 GB' -and $m.Detail -match '2\.5 GB' -and $m.Fix -eq 'ui-memory') "$($m.Status) $($m.Finding) $($m.Detail)"
+    Save-Json @{ lastUp = (Get-Date).AddMinutes(1).ToString('o') } $sf; $rows = @(& $diag); $g = @(& $row 'gateway')[0]; Check "one from before it last answered isn't the reason" ($g.Status -eq 'FAIL' -and $g.Finding -eq 'Down, and nothing is starting it.') "$($g.Finding)"
     if ($null -ne $sWas) { [IO.File]::WriteAllText($sf, $sWas) } else { Remove-Item $sf }
 
     # OpenClaw's own updater has taken over: npm doesn't reach the gateway any more (openclaw #213334, #212874).

@@ -12,6 +12,7 @@ if (a[0] === 'backup' && a[1] === 'create') {
   if (mode === 'fail') { console.log(JSON.stringify({ ok: false, error: { type: 'cli_error', message: 'Invalid config at C:\\x\\openclaw.json: "unexpected" token' } }, null, 2)); process.exit(1); }
   if (mode === 'hang') {
     const half = path.join(a[a.indexOf('--output') + 1], '.openclaw-backup-publish-0000-test'); fs.mkdirSync(half, { recursive: true }); fs.writeFileSync(path.join(half, 'archive.tar.gz.tmp'), 'half');
+    const own = path.join(require('os').tmpdir(), `openclaw-backup-owned-${require('crypto').randomUUID()}`); fs.mkdirSync(own); fs.writeFileSync(path.join(own, 'config-0'), 'keys'); fs.openSync(path.join(own, 'owner.sqlite'), 'w');
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 600000);
   }
   const p2 = n => String(n).padStart(2, '0'), d = new Date();
@@ -19,6 +20,10 @@ if (a[0] === 'backup' && a[1] === 'create') {
   const r = spawnSync(process.execPath, ['--no-warnings', path.join(__dirname, 'make-backup.js'), process.env.USERPROFILE, a[a.indexOf('--output') + 1], stamp, installed().version || '2026.12.16', mode], { encoding: 'utf8' });
   if (r.status) { process.stderr.write(r.stderr); process.exit(1); }
   console.log(JSON.stringify({ createdAt: d.toISOString(), archivePath: r.stdout.trim(), verified: true }, null, 2));
+} else if (a[0] === 'gateway' && a[1] === 'restart') {
+  try { process.kill(Number(fs.readFileSync(process.env.FAKE_GATEWAY_PID, 'utf8'))); } catch {}
+  require('child_process').spawnSync(process.execPath, [path.join(process.env.USERPROFILE, 'start-gateway.js')]);
+  console.log('Restarted Scheduled Task');
 } else if (a[0] === 'gateway' && a[1] === 'stop') {
   const f = process.env.FAKE_GATEWAY_PID;   // written by the stand-in gateway once it listens
   if (f && fs.existsSync(f)) { try { process.kill(+fs.readFileSync(f, 'utf8').replace(/\D/g, '')); } catch {} fs.rmSync(f); }
@@ -85,7 +90,7 @@ if (a[0] === 'backup' && a[1] === 'create') {
   // FAKE_DOCTOR=steps: 2026.12.20 names its steps, and says every 10 seconds how long the one it's in has taken.
   if (mode2 === 'steps') { console.log('  Doctor: startup\nDoctor: Config repairs'); setTimeout(() => console.log('Doctor: Config repairs (6s elapsed)\nDoctor: config flow (6s elapsed)'), 6000); setTimeout(() => console.log('Doctor: something new\nDoctor: Skills'), 12000); }
   else if (mode2 !== 'slow') console.log('Doctor: nothing to do.');
-  else { console.log('o  First look -----+'); setTimeout(() => { console.log('o  Doctor changes -----+\n|  Moved the database.  |'); }, 12000); }
+  else { console.log('o  First look -----+'); setTimeout(() => { console.log('o  Doctor changes -----+\n|  Moved the database.  |\n\u2014  Doctor complete.'); }, 12000); }
 } else {
   console.log(process.env.FAKE_VERSION_SAYS || `OpenClaw ${installed().version || '2026.12.16'} (fake)`);
 }

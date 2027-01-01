@@ -136,7 +136,7 @@ Add-Type -AssemblyName System.Drawing
 Log "Assemblies loaded"
 
 # --- Build the window -------------------------------------------------------------------
-$toolVersion = "1.28.0"
+$toolVersion = "1.29.0"
 
 # Themes. Every color in this tool has a role, and a theme says what each role looks like, in light and in dark. Within one
 # theme no two roles share a color: that's how a window that is open can change over (Update-WindowColors). tests\themes.test.ps1
@@ -307,8 +307,9 @@ function Show-MessageBox([object[]]$a) {
     $d.Font = New-Object System.Drawing.Font("Segoe UI", 9); $d.StartPosition = $(if ($owner -and $owner.Visible) { 'CenterParent' } else { 'CenterScreen' }); if ($form.Icon) { $d.Icon = $form.Icon }
     $left = 18; $img = switch ($icon) { 16 { 'Error' } 32 { 'Question' } 48 { 'Warning' } 64 { 'Information' } }
     if ($img) { $p = New-Object System.Windows.Forms.PictureBox; $p.SetBounds(18, 18, 32, 32); $p.Image = [System.Drawing.SystemIcons]::$img.ToBitmap(); $d.Controls.Add($p); $left = 62 }
-    $t = New-Object System.Windows.Forms.Label; $t.UseMnemonic = $false; $t.Text = "$($a[0])"
-    $m = [System.Windows.Forms.TextRenderer]::MeasureText($t.Text, $d.Font, (New-Object System.Drawing.Size(430, 0)), [System.Windows.Forms.TextFormatFlags]'WordBreak, NoPrefix'); $w = [math]::Max(230, $m.Width + 8); $t.SetBounds($left, 20, $w, ($m.Height + 6)); $d.Controls.Add($t)
+    $t = New-Object System.Windows.Forms.Label; $t.UseMnemonic = $false; $t.Font = $d.Font; $t.Text = "$($a[0])"
+    $m = $t.GetPreferredSize((New-Object System.Drawing.Size(430, 0)))   # not TextRenderer: a label draws its lines further apart, and a long text lost its last one
+    $w = [math]::Max(230, $m.Width + 8); $t.SetBounds($left, 20, $w, ($m.Height + 6)); $d.Controls.Add($t)
     $y = [math]::Max(62, $t.Bottom + 14); $list = @($(switch ($names) { 'OKCancel' { 'OK', 'Cancel' } 'YesNo' { 'Yes', 'No' } 'YesNoCancel' { 'Yes', 'No', 'Cancel' } default { 'OK' } })); $right = $left + $w
     for ($i = $list.Count - 1; $i -ge 0; $i--) {
         $b = New-Object System.Windows.Forms.Button; $b.Text = $(if ($list[$i] -in 'Yes', 'No') { "&$($list[$i])" } else { $list[$i] }); $b.SetBounds($right - 90, $y, 90, 28); $right -= 98; $b.DialogResult = [System.Windows.Forms.DialogResult]$list[$i]; $b.TabIndex = $i
@@ -1251,14 +1252,36 @@ function Show-CrashViewer {
 # Stretches with no watchdog line for 15+ minutes inside an outage mean the watchdog itself wasn't
 # running (PC asleep or off) and are reported as "not observed" instead of counted as downtime.
 # Jobs this tool runs pause the watchdog, so planned downtime (upgrades) isn't counted either.
-$uptimeSrc = @'
+$startFailureSrc = @'
+# Why the gateway gave up by itself while it was starting: OpenClaw writes a small report each time. On one PC that was
+# 13 times in eleven weeks, 9 of them because Tailscale wasn't ready yet so soon after Windows had started. Passes: the
+# next try can work.
+function Read-StartFailure([IO.FileInfo]$File) {
+    $m = ''; try { $m = "$(([IO.File]::ReadAllText($File.FullName) | ConvertFrom-Json).error.message)" } catch {}
+    # Nothing in it that could be a key: this goes into messages.
+    $m = ($m.Replace($env:USERPROFILE, '~') -replace '[\w+=-]{24,}', '...' -replace '\s+', ' ').Trim(' .'); if ($m.Length -gt 160) { $m = $m.Substring(0, 157) + '...' }
+    $passes = $true
+    $why = $(if ($m -match 'NeedsLogin|NeedsMachineAuth') { $passes = $false; "Tailscale isn't signed in" }
+             elseif ($m -match 'state: Stopped') { $passes = $false; 'Tailscale is switched off' }
+             elseif ($m -match 'state: (NoState|Starting)|Tailscale .*not (become )?ready') { "Tailscale wasn't ready yet" }
+             elseif ($m -match 'timed out|timeout') { "something took too long ($m)" }
+             else { $passes = $false; $(if ($m) { $m } else { "its report doesn't say why" }) })
+    [pscustomobject]@{ At = $File.LastWriteTime; Why = $why; Passes = $passes; Text = "the gateway gave up at $($File.LastWriteTime.ToString('HH:mm')) while it was starting: $why." }
+}
+# The last one after $Since, if there is one.
+function Get-StartFailure([datetime]$Since, [string]$Dir = "$env:USERPROFILE\.openclaw\logs\stability") {
+    $f = @(Get-ChildItem -LiteralPath $Dir -Filter 'openclaw-stability-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*startup_failed.json' -and $_.LastWriteTime -gt $Since } | Sort-Object LastWriteTime)[-1]
+    if ($f) { Read-StartFailure $f }
+}
+'@
+$uptimeSrc = $startFailureSrc + "`r`n" + @'
 # Outages that don't count (the PC was overloaded, say), by their start: ~\.openclaw\upgrade-tool-uptime.json.
 # The watchdog's upgrade results skip them too.
 function Get-IgnoredOutages { try { @((Get-Content -LiteralPath "$env:USERPROFILE\.openclaw\upgrade-tool-uptime.json" -Raw -ErrorAction Stop | ConvertFrom-Json).ignored | Where-Object { $_ } | ForEach-Object { [datetime]$_ }) } catch { @() } }
 function Get-OutageHistory {
     $logDir = "$env:USERPROFILE\.openclaw\logs"
     $crashes = @(Get-ChildItem "$logDir\stability" -Filter *.json -ErrorAction SilentlyContinue | ForEach-Object {
-        [PSCustomObject]@{ Time = $_.LastWriteTime; Reason = (($_.Name -replace '^openclaw-stability-.*?Z-\d+-', '') -replace '\.json$', '') } })
+        [PSCustomObject]@{ Time = $_.LastWriteTime; File = $_; Reason = (($_.Name -replace '^openclaw-stability-.*?Z-\d+-', '') -replace '\.json$', '') } })
     $snaps = @(Get-ChildItem "$logDir\gateway-down" -Directory -ErrorAction SilentlyContinue)
     $outages = New-Object System.Collections.ArrayList
     $open = $null
@@ -1276,29 +1299,32 @@ function Get-OutageHistory {
             if ($msg -match '^DOWN: .*down for ([\d,.]+) min') {
                 if (-not $open) {
                     $mins = [double]($Matches[1] -replace ',', '')
-                    $open = [PSCustomObject]@{ Start = $t.AddMinutes(-$mins); End = $null; Restarts = 0; Lock = $null; Unblocked = $null; Stuck = $false; Unobserved = 0.0; Probes = 0; Preempt = $false; FirstCause = $null; AutoFix = $null }
+                    $open = [PSCustomObject]@{ Start = $t.AddMinutes(-$mins); End = $null; Restarts = 0; Lock = $null; Unblocked = $null; Stuck = $false; Unobserved = 0.0; Probes = 0; Preempt = $false; PcStart = $false; FirstCause = $null; AutoFix = $null }
                     if ($preemptAt -and ($t - $preemptAt).TotalMinutes -le 15) { $open.Preempt = $true }
                     $preemptAt = $null
                 }
                 $open.Probes++
                 if ($msg -match 'Lock: (role=(?!gateway)\S+ PID \d+ \((openclaw [\w-]+)[^)]*\)?.*)$' -and -not $open.Lock) { $open.Lock = $Matches[2] + ($(if ($msg -match 'from ([^()]+?) \(PID') { " from $($Matches[1])" } else { "" })) }
-            } elseif ($msg -match '^Attempting automatic') {
+            } elseif ($msg -match '^(Attempting automatic|AUTOFIX: started )') {
                 if ($open) { $open.Restarts++ }
             } elseif ($msg -match '^STUCK: stopped ') {
                 if ($open) { $open.Stuck = $true }
-            } elseif ($msg -match '^CAUSE \([\w-]+\): (.+)$') {
+            } elseif ($msg -match '^PC START: ') {
+                if ($open) { $open.PcStart = $true }
+            } elseif ($msg -match '^CAUSE \(([\w-]+)\): (.+)$') {
                 # The watchdog's plain-words reason (v1.13.0+). First sentence only, e.g. "no gateway process is running".
-                if ($open -and -not $open.FirstCause) { $open.FirstCause = ($Matches[1] -split '\.(\s|$)')[0] }
+                # That the gateway gave up, and why, comes later and says more.
+                if ($open -and (-not $open.FirstCause -or $Matches[1] -eq 'gave-up')) { $open.FirstCause = ($Matches[2] -split '\.(\s|$)')[0] }
             } elseif ($msg -match '^AUTOFIX: (turned|removed) ') {
                 if ($open) { $open.AutoFix = $(if ($Matches[1] -eq 'turned') { 'turned the gateway task back on' } else { 'removed a stale gateway lock' }) }
             } elseif ($msg -match '^PREEMPT: stopped ') {
                 $preemptAt = $t
             } elseif ($msg -match '^UNBLOCK: stopped .*?\((openclaw [\w-]+)') {
                 if ($open) { $open.Unblocked = $Matches[1] }
-            } elseif ($msg -match '^RECOVERED: .*down since (.+?)\)\.?$') {
+            } elseif ($msg -match '^RECOVERED: .*down since ([^)]+)\)') {   # a reason can follow
                 $since = $null
                 try { $since = [datetime]::Parse($Matches[1], $culture) } catch {}
-                if (-not $open) { $open = [PSCustomObject]@{ Start = $since; End = $null; Restarts = 0; Lock = $null; Unblocked = $null; Stuck = $false; Unobserved = 0.0; Probes = 0; Preempt = $false; FirstCause = $null; AutoFix = $null } }
+                if (-not $open) { $open = [PSCustomObject]@{ Start = $since; End = $null; Restarts = 0; Lock = $null; Unblocked = $null; Stuck = $false; Unobserved = 0.0; Probes = 0; Preempt = $false; PcStart = $false; FirstCause = $null; AutoFix = $null } }
                 if ($since -and $since -lt $open.Start) { $open.Start = $since }
                 if (-not $open.Start) { $open.Start = $t }
                 $open.End = $t
@@ -1326,7 +1352,9 @@ function Get-OutageHistory {
                    elseif ($o.Lock) { "blocked by $($o.Lock)" }
                    elseif ($o.Preempt) { "early restart -- the gateway was struggling" }
                    elseif ($o.Stuck) { "gateway stuck starting -- restarted by the watchdog" }
+                   elseif ($crash -and $crash.Reason -eq 'gateway.startup_failed') { "$(if ($o.PcStart) { 'the PC had just started, ' })gave up while starting: $((Read-StartFailure $crash.File).Why)" }
                    elseif ($crash) { "crash: $($crash.Reason)" }
+                   elseif ($o.PcStart) { "the PC had just started" }
                    elseif ($o.AutoFix) { "auto-fixed: the watchdog $($o.AutoFix)" }
                    elseif ($o.Restarts) { "restarted by the watchdog$(if ($o.FirstCause) { " -- $($o.FirstCause)" })" }
                    elseif ($o.FirstCause) { "came back on its own -- $($o.FirstCause)" }
@@ -2020,15 +2048,16 @@ function Show-UptimeWindow($again) {
         $counts = -not $hist.Ignored.Contains($o); if (-not $counts) { $notes = @('not counted') + $notes }
         if ($o.Snapshot) { $notes += "snapshot -- double-click" }
         [void]$item.SubItems.Add(($notes -join "; "))
+        $item.ToolTipText = $o.Cause   # the column can be too narrow for it
         $item.Tag = [pscustomobject]@{ Snapshot = $o.Snapshot; Start = $o.Start; Over = [bool]$o.End; Counts = $counts }
         if (-not $counts) { $item.ForeColor = $colorDim }
         elseif (-not $o.End) { $item.ForeColor = $colorBad }
         elseif ($o.Cause -like 'early restart*') { $item.ForeColor = $colorInfo }
-        elseif ($o.Cause -like 'blocked*' -or $o.Cause -like 'auto-unblocked*' -or $o.Cause -like 'crash*' -or $o.Cause -like 'gateway stuck*' -or $o.Cause -like 'auto-fixed*') { $item.ForeColor = $colorWarn }
+        elseif ($o.Cause -like 'blocked*' -or $o.Cause -like 'auto-unblocked*' -or $o.Cause -like 'crash*' -or $o.Cause -like 'gateway stuck*' -or $o.Cause -like 'auto-fixed*' -or $o.Cause -like '*gave up while starting*') { $item.ForeColor = $colorWarn }
         [void]$list.Items.Add($item)
         if ($again.Start -and $o.Start -eq $again.Start) { $item.Selected = $true; $item.Focused = $true }
     }
-    $list.MultiSelect = $false; $list.HideSelection = $false
+    $list.MultiSelect = $false; $list.HideSelection = $false; $list.ShowItemToolTips = $true
     $list.Add_DoubleClick({
         try {
             $sel = $list.SelectedItems
@@ -2331,7 +2360,7 @@ function Request-ToolUpdateInstall {
     }
     $answer = $msgBox.Show(
         "Unofficial Upgrade Tool for OpenClaw v$($rel.Tag) is available (you have v$toolVersion).`n`n" +
-        "Yes = download it ($([math]::Round($rel.Size / 1MB, 1)) MB), check its SHA-256 against the one GitHub publishes, then close this window, install it silently and reopen the tool.`n" +
+        "Yes = download it ($([math]::Round($rel.Size / 1MB, 1)) MB), check its SHA-256 against the one GitHub publishes, then close this window, install it silently$(if (Get-OwnToolFolder) { ", update this copy in $(Get-OwnToolFolder) too," }) and reopen the tool.`n" +
         "No = open the release page instead.",
         "Update Available", "YesNoCancel", "Information")
     if ($answer -eq [System.Windows.Forms.DialogResult]::No) { Start-Process $rel.Page; return }
@@ -2345,14 +2374,33 @@ function Request-ToolUpdateInstall {
     $toolUpdateTimer.Start()
 }
 
-# Runs the verified installer from a separate hidden PowerShell that first waits for this process
-# to exit (its DLL and script are in use until then), then reopens the freshly installed tool.
-function Start-ToolInstallerAndExit([string]$Installer) {
-    $exe = Join-Path $env:LOCALAPPDATA 'OpenClawUpgradeTool\OpenClawUpgradeTool.exe'
+# The installer always updates the copy in its own folder. This one can be another: in a folder it was put in by hand, with
+# its settings and logs next to it. Until v1.29.0 that one stayed old, and offered the same update again at every start.
+# '' if it's the installed one, or somebody's checkout of the source.
+$toolInstallDir = Join-Path $env:LOCALAPPDATA 'OpenClawUpgradeTool'
+function Get-OwnToolFolder([string]$Here = $PSScriptRoot, [string]$Installed = $toolInstallDir) {
+    try { $a = [IO.Path]::GetFullPath($Here).TrimEnd('\'); if ($a -eq [IO.Path]::GetFullPath($Installed).TrimEnd('\') -or (Test-Path -LiteralPath "$a\.git")) { '' } else { $a } } catch { '' }
+}
+# PowerShell that waits until this process ($WaitFor) is gone (its DLL and script are in use until then), runs the
+# installer, brings the files in $Own up to date as well (only those that are there, and all of them or none), and
+# opens the tool again: the copy that was open, or the installed one if that didn't work.
+function Get-ToolInstallCommand([string]$Installer, [string]$Dir, [string]$Own, [int]$WaitFor) {
     $q = { param($t) "'" + ($t -replace "'", "''") + "'" }
-    $cmd = "Wait-Process -Id $PID -Timeout 60 -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; " +
-           "`$p = Start-Process -FilePath $(& $q $Installer) -ArgumentList '/SP-','/SILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait; " +
-           "if (`$p.ExitCode -eq 0 -and (Test-Path $(& $q $exe))) { Start-Process -FilePath $(& $q $exe) }"
+    $names = 'OpenClawUpgradeTool.exe', 'OpenClawUpgradeHelper.dll', 'app.ico', 'upgrade-gui.vbs', 'elevate-hidden.vbs', 'upgrade.ps1', 'upgrade.cmd', 'README.md', 'LICENSE',
+             'uninstall-watchdog-task.ps1', 'gateway-watchdog.ps1', 'openclaw-backup.ps1', 'install-watchdog-task.ps1', 'upgrade-gui.ps1'
+    "Wait-Process -Id $WaitFor -Timeout 60 -ErrorAction SilentlyContinue; Start-Sleep -Seconds 1; " +
+    "`$dir = $(& $q $Dir); `$own = $(& $q $Own); `$exe = 'OpenClawUpgradeTool.exe'; `$open = `$dir; " +
+    "`$p = Start-Process -FilePath $(& $q $Installer) -ArgumentList '/SP-','/SILENT','/SUPPRESSMSGBOXES','/NORESTART' -PassThru -Wait; " +
+    "if (`$p.ExitCode -eq 0 -and (Test-Path -LiteralPath `"`$dir\`$exe`")) { " +
+    "if (`$own) { `$n = @($(@($names | ForEach-Object { & $q $_ }) -join ',') | Where-Object { (Test-Path -LiteralPath `"`$dir\`$_`") -and (Test-Path -LiteralPath `"`$own\`$_`") }); " +
+    "try { foreach (`$f in `$n) { Copy-Item -LiteralPath `"`$dir\`$f`" -Destination `"`$own\`$f.new`" -Force -ErrorAction Stop }; " +
+    "foreach (`$f in `$n) { Move-Item -LiteralPath `"`$own\`$f.new`" -Destination `"`$own\`$f`" -Force -ErrorAction Stop }; if (`$n -contains `$exe) { `$open = `$own } } " +
+    "catch { foreach (`$f in `$n) { Remove-Item -LiteralPath `"`$own\`$f.new`" -Force -ErrorAction SilentlyContinue } } }; " +
+    "Start-Process -FilePath `"`$open\`$exe`" }"
+}
+# Runs the verified installer from a separate hidden PowerShell, and closes this window for it.
+function Start-ToolInstallerAndExit([string]$Installer) {
+    $cmd = Get-ToolInstallCommand $Installer $toolInstallDir (Get-OwnToolFolder) $PID
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = "powershell.exe"
     $psi.Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand " + [Convert]::ToBase64String([System.Text.Encoding]::Unicode.GetBytes($cmd))
@@ -2569,8 +2617,14 @@ function Show-LockHolder($h) {
             $btnStopLockHolder.Visible = $true
         }
         'gateway' {
-            $text = "Gateway process (PID $($h.Pid)) holds the lock -- still starting up? Since $(Format-ShortTime $h.Started)"
-            $tip = "$text`n`nCold starts on this machine have taken several minutes. If it never comes up, use Restart Gateway."
+            $was = Get-GatewayAnswered $h.Pid
+            if ($null -ne $was) {
+                $text = "Gateway process (PID $($h.Pid)) has stopped answering$(if ($was -gt [datetime]::MinValue) { ", last at $(Format-ShortTime $was)" })"
+                $tip = "$text`n`nIt's busy, or it hangs. The watchdog restarts it after 15 minutes, or use Restart Gateway now."
+            } else {
+                $text = "Gateway process (PID $($h.Pid)) holds the lock -- still starting up? Since $(Format-ShortTime $h.Started)"
+                $tip = "$text`n`nFor comparison: $(Get-StartTimesText). If it never comes up, use Restart Gateway."
+            }
             $lblLockHolder.ForeColor = $colorDim
             $btnStopLockHolder.Visible = $false
         }
@@ -2799,7 +2853,39 @@ $statusTimer.Start()
 # the gateway itself runs dist\index.js and is never matched. Anything descended from this
 # process (version checks, the portal lookup, the job's own commands) is excluded. Defined once
 # as text so both the UI (dot-sourced below) and every job Runspace get the same copy.
-$openClawProcSrc = $taskSrc + @'
+$openClawProcSrc = $taskSrc + $startFailureSrc + "`r`n" + @'
+# What backups that were cut off left behind, made between the two times: half an archive in the backup folder, and in
+# the Temp folder a copy of OpenClaw's settings and databases, with the keys in them. OpenClaw tidies up after itself,
+# but not when it finds a file there that it doesn't know (2026.12.25: one of its own). A backup that is still at work
+# keeps its files open, and isn't listed.
+function Get-CutOffBackups([string]$BackupDir, [datetime]$Since, [datetime]$Before) {
+    $all = @(Get-ChildItem -LiteralPath $BackupDir -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue)
+    $all += @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Force -Filter 'openclaw-backup-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^openclaw-backup-(owned|retired)-([a-zA-Z0-9]{6}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$' })
+    foreach ($d in $all) {
+        if (($d.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $d.CreationTime -lt $Since -or $d.CreationTime -gt $Before) { continue }
+        try { foreach ($f in 'owner.sqlite', 'archive.tar.gz.tmp') { $p = Join-Path $d.FullName $f; if (Test-Path -LiteralPath $p) { [IO.File]::Open($p, 'Open', 'ReadWrite', 'None').Dispose() } }; $d } catch {}
+    }
+}
+# The same for the backup that was just ended. Windows can take a moment to let go of its files.
+function Remove-CutOffBackup([string]$BackupDir, [datetime]$Since) {
+    for ($i = 0; $i -lt 5; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 400 }
+        foreach ($d in @(Get-CutOffBackups $BackupDir $Since ([datetime]::MaxValue))) { & cmd.exe /d /c rd /s /q "\\?\$($d.FullName)" 2>$null | Out-Null }
+    }
+}
+# When this gateway process last answered, by the watchdog's own book; $null if it hasn't yet, or nobody looked. OpenClaw's
+# lock file says "starting" for as long as the gateway runs, so it can't tell one that starts from one that hangs.
+function Get-GatewayAnswered([int]$Id) {
+    try { $s = [IO.File]::ReadAllText("$env:USERPROFILE\.openclaw\watchdog-state.json") | ConvertFrom-Json } catch { return }
+    if ($Id -gt 0 -and "$($s.answered)" -eq "$Id") { if ($s.lastUp) { [datetime]$s.lastUp } else { [datetime]::MinValue } }
+}
+# How long the gateway's last start-ups took on this PC, for "this can take...". From the watchdog's list.
+function Get-StartTimesText([string]$File = "$env:USERPROFILE\.openclaw\logs\startup-history.csv") {
+    $s = @(try { [IO.File]::ReadAllLines($File) | Select-Object -Skip 1 | Select-Object -Last 5 | ForEach-Object { [double]::Parse(($_ -split ',')[1], [Globalization.CultureInfo]::InvariantCulture) } | Sort-Object } catch {})
+    if (-not $s.Count) { return 'a start-up can take several minutes' }
+    $f = { param($v) $(if ($v -lt 90) { "$([math]::Round($v)) s" } else { "$([math]::Round($v / 60)) min" }) }; $a = & $f $s[0]; $b = & $f $s[-1]
+    if ($s.Count -eq 1) { "the last start-up here took $a" } elseif ($a -eq $b) { "the last $($s.Count) start-ups here took about $a" } else { "the last $($s.Count) start-ups here took $a to $b" }
+}
 # Is this PC overloaded? Its processor use doesn't say: programs in the background share a few slow cores. Here, with
 # 27% of the processor in use, 140 threads were waiting for their turn and programs took up to a minute to start.
 # $null if it isn't, or if it can't be told.
@@ -4023,12 +4109,32 @@ function Test-OpenClawConfig([string]$Path, [int]$MaxSec = 60) {
 . ([scriptblock]::Create($configSrc))
 
 # =============================================================================================
-# --- Phone alerts (Discord webhook) ------------------------------------------------------------
-# Set up in Settings. The webhook URL is stored DPAPI-encrypted for this Windows user
+# --- Phone alerts (Discord, Telegram, Slack, ntfy) ----------------------------------------------
+# Set up in Settings. The address is a key by itself, so it's stored DPAPI-encrypted for this Windows user
 # (ConvertFrom-SecureString) in ~\.openclaw\upgrade-tool-alerts.json, where the watchdog reads it
-# too, so alerts work whether or not this tool is running. The URL is never logged or shown.
+# too, so alerts work whether or not this tool is running. It's never logged or shown.
 # The watchdog has its own copy of the sender (it must run on its own) -- keep the two in step.
-$alertSrc = @'
+$alertPostSrc = @'
+# Where phone alerts can go; nothing for an address that is none of these.
+function Get-AlertService([string]$Url) {
+    if ($Url -match '^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+') { 'Discord' }
+    elseif ($Url -match '^https://api\.telegram\.org/bot\d+:[\w-]+/sendMessage\?chat_id=(-?\d+|@\w+)$') { 'Telegram' }
+    elseif ($Url -match '^https://hooks\.slack\.com/services/[\w/-]+$') { 'Slack' }
+    elseif ($Url -match '^https://ntfy\.[\w.-]+(:\d+)?/[\w-]{1,64}$') { 'ntfy' }
+}
+# What it wants to be sent.
+function New-AlertPost([string]$Url, [string]$From, [string]$Title, [string]$Text) {
+    $to = $Url; $head = "$Title ($env:COMPUTERNAME)"; $u = [uri]$Url
+    $body = $(switch ("$(Get-AlertService $Url)") {
+        'Telegram' { $to = $u.GetLeftPart('Path'); @{ chat_id = ($u.Query -replace '^\?chat_id=', ''); text = "$head`n$Text" } }
+        'Slack' { $esc = { param($t) $t.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;') }; @{ text = "*$(& $esc $head)*`n$(& $esc $Text)" } }
+        'ntfy' { $to = $u.GetLeftPart('Authority'); @{ topic = $u.AbsolutePath.Trim('/'); title = $head; message = $Text } }
+        default { @{ username = $From; content = "**$Title** ($env:COMPUTERNAME)`n$Text" } }
+    })
+    @{ Uri = $to; Method = 'Post'; ContentType = 'application/json; charset=utf-8'; Body = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress)); TimeoutSec = 10 }
+}
+'@
+$alertSrc = $alertPostSrc + "`r`n" + @'
 $alertConfigFile = Join-Path $env:USERPROFILE '.openclaw\upgrade-tool-alerts.json'
 function Get-AlertConfig {
     $c = $null
@@ -4054,13 +4160,43 @@ function Send-AlertNow([string]$Event, [string]$Title, [string]$Text, [string]$U
         }
         if ($Text.Length -gt 1800) { $Text = $Text.Substring(0, 1800) + ' ...' }
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $body = @{ username = 'Upgrade Tool for OpenClaw (unofficial)'; content = "**$Title** ($env:COMPUTERNAME)`n$Text" } | ConvertTo-Json -Compress
-        $null = Invoke-RestMethod -Uri $Url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 10
+        $post = New-AlertPost $Url 'Upgrade Tool for OpenClaw (unofficial)' $Title $Text; $null = Invoke-RestMethod @post
         'sent'
     } catch { "failed: $($_.Exception.Message)" }
 }
 '@
 . ([scriptblock]::Create($alertSrc))
+$alertHelpUrl = 'https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw#phone-alerts'
+$badAlertUrl = "That isn't an address for Discord, Telegram, Slack or ntfy."
+# ntfy needs no account: whoever knows a topic's name gets what is sent to it. So the name is the key, and a long random one.
+function New-NtfyUrl {
+    $b = New-Object byte[] 12; $r = [Security.Cryptography.RandomNumberGenerator]::Create(); $r.GetBytes($b); $r.Dispose()
+    'https://ntfy.sh/openclaw' + ((-join ($b | ForEach-Object { 'abcdefghijkmnpqrstuvwxyz23456789'[$_ % 32] })) -replace '(.{4})', '-$1')   # in groups: it gets typed on a phone
+}
+# A Telegram bot's token alone will do: who wrote to the bot last is who gets the alerts. Returns the address, or throws what to do.
+function Get-TelegramUrl([string]$Token, [string]$Api = 'https://api.telegram.org') {
+    [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+    try { $r = Invoke-RestMethod -Uri "$Api/bot$Token/getUpdates" -TimeoutSec 10 }
+    catch {
+        $code = $(try { [int]$_.Exception.Response.StatusCode } catch { 0 })   # the message itself isn't shown: it could name the address, with the token in it
+        throw $(if ($code -in 401, 404) { "Telegram doesn't know that token." } elseif ($code -eq 409) { 'Another program reads that bot. Make a new one for the alerts.' } else { "Telegram didn't answer$(if ($code) { " ($code)" })." })
+    }
+    $chat = @($r.result | ForEach-Object { $_.message.chat.id } | Where-Object { $_ })
+    if (-not $chat.Count) { throw 'Send your bot any message in Telegram, then try again.' }
+    "https://api.telegram.org/bot$Token/sendMessage?chat_id=$($chat[-1])"
+}
+# What is in the box, as an address. A token gets replaced by one. Throws if it's neither.
+function Read-AlertUrl($Box) {
+    $t = $Box.Text.Trim(); if (-not $t) { return '' }
+    if ($t -match '^\d{5,}:[\w-]{30,}$') { $t = Get-TelegramUrl $t; $Box.Text = $t }
+    if (-not (Get-AlertService $t)) { throw $badAlertUrl }
+    $t
+}
+function Request-NtfyUrl($Owner) {
+    $url = New-NtfyUrl
+    $a = $msgBox.Show($Owner, "ntfy is a free app for messages on your phone. It needs no account.`n`n1. Install ntfy from your phone's app store.`n2. In the app, subscribe to this topic:`n`n$($url -replace '^.*/')`n`n3. Come back here, click OK, then Send test.`n`nThe alerts go through the server ntfy.sh, and whoever knows the topic's name can read them. So keep it to yourself. It isn't shown again.", 'Phone alerts with ntfy', 'OKCancel', 'Information')
+    if ($a -eq [System.Windows.Forms.DialogResult]::OK) { $url }
+}
 
 # Fire-and-forget from the UI: each send runs in a Runspace; finished ones are cleaned up (and
 # their result logged) by the instance timer.
@@ -4108,7 +4244,7 @@ function Update-HealthLabel {
     $h = $script:health
     if (-not $h) { return }
     $mins = ((Get-Date) - $h.Started).TotalMinutes
-    $state = $(if ($h.Phases -and -not $h.Ready) { "still starting, which can take up to $($h.StartLimitMin) min here" }
+    $state = $(if ($h.Phases -and -not $h.Ready) { "still starting ($($h.Usual))" }
                elseif ($h.UpSince) { "answering for $([int]((Get-Date) - $h.UpSince).TotalMinutes) of $healthyAfterMin min needed" }
                elseif ($h.DownSince) { "NOT answering for $([int]((Get-Date) - $h.DownSince).TotalMinutes) min" }
                else { "starting" })
@@ -4124,7 +4260,7 @@ function Get-StartLimitMin([string]$File = (Join-Path $env:USERPROFILE '.opencla
 }
 function New-HealthState([string]$Kind, [string]$From, [string]$To, [bool]$Auto, [datetime]$Now, [int]$StartLimitMin) {
     [pscustomobject]@{ Kind = $Kind; From = $From; To = $To; Auto = $Auto; Started = $Now; UpSince = $null; DownSince = $null
-                       GatewaySince = ''; Restarts = 0; Phases = $false; Ready = $false; ReadyAt = $null; StartLimitMin = $StartLimitMin; Paused = $false }
+                       GatewaySince = ''; Restarts = 0; Phases = $false; Ready = $false; ReadyAt = $null; StartLimitMin = $StartLimitMin; Usual = ''; Paused = $false }
 }
 # After a job of this tool that restarted the gateway (Update Plugins, say): that was no failure, and
 # the gateway is starting again.
@@ -4181,9 +4317,9 @@ if ($g) {
 '@
 
 function Start-HealthWatch([string]$Kind, [string]$From, [string]$To, [bool]$Auto) {
-    $script:health = New-HealthState $Kind $From $To $Auto (Get-Date) (Get-StartLimitMin)
+    $script:health = New-HealthState $Kind $From $To $Auto (Get-Date) (Get-StartLimitMin); $script:health.Usual = Get-StartTimesText
     Log "Health check: watching OpenClaw $To after the $Kind (was $From, automatic=$Auto)"
-    Write-RunMarker "---- Health check: once it has started, the gateway must answer for $healthyAfterMin min straight (a start-up may take $($script:health.StartLimitMin) min here) ----"
+    Write-RunMarker "---- Health check: once it has started, the gateway must answer for $healthyAfterMin min straight ($($script:health.Usual); over $($script:health.StartLimitMin) min counts as failed) ----"
     Update-HealthLabel
     $healthTimer.Start()
 }
@@ -4492,7 +4628,7 @@ foreach ($f in @(Get-ChildItem "$env:USERPROFILE\.openclaw\logs" -Filter 'watchd
         if ($line -notmatch '^\[(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\] (.*)$') { continue }
         $t = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $culture); $m = $Matches[2]
         if ($t -lt $from) { continue }
-        if ($m -like 'Attempting automatic restart*') { $ev.restarts++ }
+        if ($m -like 'Attempting automatic restart*' -or $m -like 'AUTOFIX: started *') { $ev.restarts++ }
         elseif ($m -like 'UNBLOCK: stopped*') { $ev.unblocks++ }
         elseif ($m -like 'STUCK: stopped*') { $ev.stuck++ }
         elseif ($m -like 'PREEMPT: stopped*') { $ev.preempt++ }
@@ -4525,14 +4661,14 @@ $installedNow = ''
 try { $installedNow = "$((Get-Content "$env:APPDATA\npm\node_modules\openclaw\package.json" -Raw -ErrorAction Stop | ConvertFrom-Json).version)" } catch {}
 
 $pct = { param($p) if ($null -eq $p) { 'n/a' } else { '{0:N2}%' -f $p } }
-$n = $week.Outages.Count
+$n = $week.Outages.Count; $atStart = @($week.Outages | Where-Object { $_.PcStart }).Count
 $summary = "Uptime {0} ({1} outage{2}, {3} down)" -f (& $pct $week.Percent), $n, $(if ($n -ne 1) { 's' } else { '' }), (Format-Minutes $week.Down)
 if ($null -ne $prev.Percent) { $summary += "; the week before: $(& $pct $prev.Percent)" }
 $fixes = $ev.restarts + $ev.unblocks + $ev.stuck + $ev.preempt
 $md = New-Object System.Collections.Generic.List[string]
 $md.Add("# OpenClaw weekly report: $($from.ToString('MMM d')) - $($now.ToString('MMM d, yyyy'))")
 $md.Add("")
-$md.Add("- **Uptime:** $(& $pct $week.Percent) -- $n outage$(if ($n -ne 1) { 's' }), $(Format-Minutes $week.Down) down$(if ($null -ne $prev.Percent) { " (the week before: $(& $pct $prev.Percent), $($prev.Outages.Count) outages)" })")
+$md.Add("- **Uptime:** $(& $pct $week.Percent) -- $n outage$(if ($n -ne 1) { 's' })$(if ($atStart) { " ($atStart right after the PC had started)" }), $(Format-Minutes $week.Down) down$(if ($null -ne $prev.Percent) { " (the week before: $(& $pct $prev.Percent), $($prev.Outages.Count) outages)" })")
 if ($n) {
     $longest = $week.Outages | Sort-Object Minutes -Descending | Select-Object -First 1
     $md.Add("- **Longest outage:** $(Format-Minutes $longest.Minutes), $($longest.Start.ToString('ddd MMM d h:mm tt')) -- $($longest.Cause)")
@@ -4640,7 +4776,8 @@ try {
 if ($n) {
     $md.Add(""); $md.Add("## Causes"); $md.Add("")
     $md.Add("| Cause | Outages | Down |"); $md.Add("|---|---|---|")
-    $groups = $week.Outages | Group-Object { ($_.Cause -replace ':.*$', '' -replace ' from .*$', '' -replace '^blocked by openclaw \S+', 'blocked by an OpenClaw command') }
+    # Without process numbers and durations, which are different each time.
+    $groups = $week.Outages | Group-Object { ($_.Cause -replace '\s*\([^()]*\)', '' -replace ' for [\d,.]+ min', '' -replace '(?<!gave up while starting):.*$', '' -replace ' from .*$', '' -replace '^blocked by openclaw \S+', 'blocked by an OpenClaw command') }
     foreach ($g in ($groups | Sort-Object { ($_.Group | Measure-Object Minutes -Sum).Sum } -Descending)) {
         $md.Add("| $($g.Name) | $($g.Count) | $(Format-Minutes (($g.Group | Measure-Object Minutes -Sum).Sum)) |")
     }
@@ -4810,12 +4947,13 @@ function Show-SettingsDialog {
 
     # Phone alerts
     $alertCfg = Get-AlertConfig
-    $g3 = & $mk GroupBox $dlg 12 318 560 224 "Phone alerts (Discord webhook)"
-    $lblHook = & $mk Label $g3 12 24 95 20 "Webhook URL:"
+    $g3 = & $mk GroupBox $dlg 12 318 560 224 "Phone alerts"
+    $lblHook = & $mk Label $g3 12 24 95 20 "Address:"
     $txtHook = & $mk TextBox $g3 110 21 340 22 $null
     $txtHook.UseSystemPasswordChar = $true
     $lnkHelp = & $mk LinkLabel $g3 458 24 95 20 "How to get one"
-    $lblHookState = & $mk Label $g3 110 46 440 18 $(if ($alertCfg.Webhook) { "A webhook is saved (encrypted for your Windows account). Paste a new one to replace it." } else { "Not set up. Discord: Server Settings > Integrations > Webhooks > New > Copy URL." })
+    $lblHookState = & $mk Label $g3 110 46 340 18 $(if ($alertCfg.Webhook) { "One is saved, encrypted. Paste another to replace it." } else { "Not set up. For Discord, Telegram, Slack or ntfy." })
+    $lnkNtfy = & $mk LinkLabel $g3 458 46 95 18 "Use ntfy"
     $lblHookState.ForeColor = $gray; $lblHookState.Font = $small
     $evDefs = @(@('down', 'Gateway down'), @('recovered', 'Back up'), @('autofix', 'Watchdog fixes'), @('struggling', 'Struggling'),
                 @('slowstart', 'Slow start-ups'), @('upgrades', 'Versions, security'), @('impact', 'Upgrade results'), @('report', 'Weekly report'),
@@ -4828,12 +4966,12 @@ function Show-SettingsDialog {
         $evChecks[$evDefs[$i][0]] = $c
     }
     $btnTest = & $mk Button $g3 12 152 120 26 "Send test"
-    $btnRemove = & $mk Button $g3 138 152 120 26 "Remove webhook"
+    $btnRemove = & $mk Button $g3 138 152 120 26 "Remove address"
     Set-FlatButtonStyle $btnTest; Set-FlatButtonStyle $btnRemove
     $btnRemove.Enabled = [bool]$alertCfg.Webhook
-    $lblTest = & $mk Label $g3 265 157 285 20 ""
-    $lblTest.Font = $small
-    $lblAlertNote = & $mk Label $g3 12 184 540 34 "The watchdog sends these too, so they arrive even when this tool isn't running. Alerts include this PC's name; the webhook URL is never logged."
+    $lblTest = & $mk Label $g3 265 150 285 32 ""
+    $lblTest.Font = $small; $lblTest.TextAlign = 'MiddleLeft'
+    $lblAlertNote = & $mk Label $g3 12 184 540 34 "The watchdog sends these too, so they arrive even when this tool isn't running. Alerts include this PC's name; the address is never logged."
     $lblAlertNote.ForeColor = $gray; $lblAlertNote.Font = $small
 
     # Weekly report
@@ -4855,7 +4993,7 @@ function Show-SettingsDialog {
     $txtFolder = & $mk TextBox $g4 165 51 290 22 "$($script:cfg.reportFolder)"
     $btnBrowse = & $mk Button $g4 462 50 83 25 "Browse..."
     Set-FlatButtonStyle $btnBrowse
-    $lblRepNote = & $mk Label $g4 12 80 540 34 "Saved in ~\.openclaw\logs\reports as Markdown (Obsidian-friendly), with a notification and a Discord summary. Covers uptime, outages and causes, watchdog fixes and version changes."
+    $lblRepNote = & $mk Label $g4 12 80 540 34 "Saved in ~\.openclaw\logs\reports as Markdown (Obsidian-friendly), with a notification and a summary on your phone. Covers uptime, outages and causes, watchdog fixes and version changes."
     $lblRepNote.ForeColor = $gray; $lblRepNote.Font = $small
     $chkReport.Checked = [bool]$script:cfg.weeklyReport
 
@@ -4889,7 +5027,8 @@ function Show-SettingsDialog {
     $syncRep = { foreach ($c in @($cmbDay, $cmbRepHour, $txtFolder, $btnBrowse, $lblAt, $lblCopy)) { $c.Enabled = $chkReport.Checked } }.GetNewClosure()
     $chkReport.Add_CheckedChanged($syncRep); & $syncRep
 
-    $lnkHelp.Add_Click({ Start-Process 'https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks' })
+    $lnkHelp.Add_Click({ Start-Process $alertHelpUrl }.GetNewClosure())
+    $lnkNtfy.Add_Click({ $u = Request-NtfyUrl $dlg; if ($u) { $txtHook.Text = $u; $lblTest.ForeColor = $colorText; $lblTest.Text = 'Now click Send test, then Save.' } }.GetNewClosure())
     $btnBrowse.Add_Click({
         $fb = New-Object System.Windows.Forms.FolderBrowserDialog
         $fb.Description = "Folder for a copy of each weekly report (e.g. a folder in your Obsidian vault)"
@@ -4899,15 +5038,12 @@ function Show-SettingsDialog {
     }.GetNewClosure())
     $btnTest.Add_Click({
         try {
-            $url = $txtHook.Text.Trim()
-            if ($url -and $url -notmatch '^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+') {
-                $lblTest.ForeColor = $colorBad; $lblTest.Text = "That isn't a Discord webhook URL."; return
-            }
-            if (-not $url -and -not (Get-AlertConfig).Webhook) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "Paste a webhook URL first."; return }
+            $dlg.Cursor = 'WaitCursor'; try { $url = Read-AlertUrl $txtHook } catch { $lblTest.ForeColor = $colorBad; $lblTest.Text = $_.Exception.Message; return } finally { $dlg.Cursor = 'Default' }
+            if (-not $url -and -not (Get-AlertConfig).Webhook) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "Paste an address first, or use ntfy."; return }
             $lblTest.ForeColor = $colorText; $lblTest.Text = "Sending..."; $dlg.Cursor = 'WaitCursor'; $dlg.Refresh()
             $res = Send-AlertNow '' 'Test from the Unofficial Upgrade Tool for OpenClaw' 'Phone alerts are set up. Gateway down / back up / auto-fix messages will arrive here.' $url
             $dlg.Cursor = 'Default'
-            if ($res -eq 'sent') { $lblTest.ForeColor = $colorGood; $lblTest.Text = "Sent -- check Discord." }
+            if ($res -eq 'sent') { $lblTest.ForeColor = $colorGood; $lblTest.Text = "Sent. Has it arrived?" }
             else { $lblTest.ForeColor = $colorBad; $lblTest.Text = $res }
         } catch { $dlg.Cursor = 'Default'; $lblTest.Text = "failed: $($_.Exception.Message)" }
     }.GetNewClosure())
@@ -4923,11 +5059,10 @@ function Show-SettingsDialog {
     $btnRepNow.Add_Click({ $dlg.Tag = 'report-now'; $btnSave.PerformClick() }.GetNewClosure())
 
     $btnSave.Add_Click({
-        $url = $txtHook.Text.Trim()
-        if ($url -and $url -notmatch '^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+') {
-            $msgBox.Show("That doesn't look like a Discord webhook URL (https://discord.com/api/webhooks/...).", "Settings", "OK", "Warning") | Out-Null
+        $dlg.Cursor = 'WaitCursor'; try { [void](Read-AlertUrl $txtHook) } catch {
+            $dlg.Cursor = 'Default'; $msgBox.Show("Phone alerts: $($_.Exception.Message) `"How to get one`" shows what is needed.", "Settings", "OK", "Warning") | Out-Null
             return
-        }
+        } finally { $dlg.Cursor = 'Default' }
         if ($txtFolder.Text.Trim() -and -not (Test-Path $txtFolder.Text.Trim() -PathType Container)) {
             $msgBox.Show("The report copy folder doesn't exist.", "Settings", "OK", "Warning") | Out-Null
             return
@@ -5090,6 +5225,7 @@ function Invoke-OpenClawCommand([string]$argsLine, [int]$timeoutSec = 300) {
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $psi.StandardErrorEncoding = [Text.Encoding]::UTF8   # what Node.js writes, whatever Windows' own is
     $psi.CreateNoWindow = $true
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo = $psi
@@ -5197,6 +5333,7 @@ function Invoke-OpenClawCommandPatient([string]$argsLine, [int]$softSec, [int]$h
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
+    $psi.StandardOutputEncoding = $psi.StandardErrorEncoding = [Text.Encoding]::UTF8   # what Node.js writes, whatever Windows' own is
     $psi.CreateNoWindow = $true
     $p = New-Object System.Diagnostics.Process
     $p.StartInfo = $psi
@@ -5275,15 +5412,26 @@ function Start-GatewayTask([string]$TaskName, [datetime]$Since) {
 # it keeps waiting as long as a gateway process is actually alive (it's almost always finishing an
 # offline database migration -- confirmed live: ~28 min after an interrupted doctor run) up to
 # $hardSec, and only gives up early if no gateway process exists at all. Result in $script:GatewayUp.
-function Wait-GatewayPort([int]$softSec, [int]$hardSec, [bool]$StopOthers) {
+function Wait-GatewayPort([int]$softSec, [int]$hardSec, [bool]$StopOthers, [datetime]$AskedAt = (Get-Date).AddSeconds(-30)) {
     $start = Get-Date
-    $lastNote = $start; $lastSweep = $start.AddMinutes(-1)
-    $script:GatewayUp = $false
+    $lastNote = $start; $lastSweep = $start.AddMinutes(-1); $lastLook = $start; $tries = 0
+    $seen = $AskedAt   # when its start was asked for: usually just before this
+    $script:GatewayUp = $false; $script:GaveUp = ''
     while ($true) {
         Update-PortClock
         if ($script:PortUpAt) { $script:GatewayUp = $true; return }
         $el = ((Get-Date) - $start).TotalSeconds
         if ($el -ge $hardSec) { return }
+        # It can also give up by itself, and nothing else would start it again.
+        if (((Get-Date) - $lastLook).TotalSeconds -ge 3) {
+            $lastLook = Get-Date; $f = Get-StartFailure $seen
+            if ($f) {
+                $seen = $f.At; $script:GaveUp = $f.Why; Write-Output "  T$($f.Text.Substring(1))"
+                Start-Sleep -Seconds 2   # it's still on its way out
+                if (-not $f.Passes -or $tries -ge 3) { if (-not (Test-GatewayProcessAlive)) { Write-Output '  No gateway process is running any more -- giving up.'; return } }
+                else { $tries++; Write-Output "  Starting it again..."; try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Write-Output "  Start-ScheduledTask reported: $($_.Exception.Message)" } }
+            }
+        }
         if ($StopOthers -and ((Get-Date) - $lastSweep).TotalSeconds -ge 5) {
             $lastSweep = Get-Date
             foreach ($s in @(Stop-OpenClawCliProcesses)) { Write-Output "  Closed OpenClaw $s -- it would block the gateway's startup migration." }
@@ -5485,7 +5633,7 @@ function Start-PackageInstall($Pkg, [string]$Version) {
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = 'cmd.exe'
     $psi.Arguments = "/d /s /c `"npm install -g --prefix `"$($Pkg.Next)`" --allow-scripts=openclaw `"openclaw@$Version`" 2>&1`""
-    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true
+    $psi.UseShellExecute = $false; $psi.RedirectStandardOutput = $true; $psi.CreateNoWindow = $true; $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
     $p = [System.Diagnostics.Process]::Start($psi)
     [pscustomobject]@{ P = $p; Started = (Get-Date); Out = $p.StandardOutput.ReadToEndAsync() }
 }
@@ -5639,9 +5787,12 @@ while ($true) {
     $tryAt = Get-Date; $sec = [int](60 * $Ask.BackupMin)
     Invoke-OpenClawCommandPatient "backup create --output `"$BackupDir`" --verify$(Get-BackupOptions)" $sec $sec $false
     $r = $script:PatientResult
-    if ($r.Success) { Out "  Backup OK -> $BackupDir"; break }
-    # What a backup that was cut off leaves behind: half an archive, with credentials in it.
-    Get-ChildItem -LiteralPath $BackupDir -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -ge $tryAt.AddSeconds(-2) } | ForEach-Object { Remove-Folder $_.FullName }
+    if ($r.Success) {
+        Out "  Backup OK -> $BackupDir"
+        foreach ($d in @(Get-CutOffBackups $BackupDir ([datetime]::MinValue) ((Get-Date).AddDays(-1)))) { Remove-Folder $d.FullName; Out "  Removed what a backup that was cut off on $($d.CreationTime.ToString('MMM d')) had left behind: $($d.FullName)" }
+        break
+    }
+    Remove-CutOffBackup $BackupDir $tryAt.AddSeconds(-2)
     $why = Get-BackupReason $r; Out "The backup didn't work: $why."
     Wait-Answer $why
     if ($script:answer -eq 'again') { Out "Trying the backup again..."; continue }
@@ -5790,7 +5941,7 @@ try {
 }
 
 Start-GatewayTask $TaskName $offlineFrom
-Out "Polling port 18789 (cold starts on this machine have taken several minutes)..."
+Out "Polling port 18789 ($(Get-StartTimesText))..."
 
 Wait-GatewayPort 300 2700 $StopOthers
 $up = $script:GatewayUp
@@ -5808,7 +5959,7 @@ if ($up) {
     Out "__OFFLINE__:$off"
     Out "__RESULT__:OK"
 } else {
-    Out "Gateway did NOT come up (waited while a gateway process was alive, up to 45 minutes)."
+    Out "Gateway did NOT come up$(if ($script:GaveUp) { ": $($script:GaveUp)" } else { ' (waited while a gateway process was alive, up to 45 minutes)' })."
     Out "Check: Get-Content `"$env:USERPROFILE\.openclaw\logs\watchdog-$(Get-Date -Format yyyy-MM).log`" -Tail 20"
     Out "__RESULT__:TIMEOUT"
 }
@@ -5965,7 +6116,7 @@ if ($r.Success -and $up) {
 # repeatedly (an internal worker-thread/WAL-reader leak that leaves the gateway unresponsive
 # without ever actually exiting, so Scheduled-Task-level auto-restarts never trigger since
 # nothing ever dies) -- a real occurrence of exactly this is what this button was added for.
-$restartScriptText = $invokeOpenClawCommandSrc + @'
+$restartScriptText = "param(`$TaskName)`r`n" + $invokeOpenClawCommandSrc + @'
 function Out($m) { Write-Output $m }
 
 Out "Pausing the gateway watchdog task so it can't interrupt this run..."
@@ -5975,6 +6126,7 @@ Out $(if ($weDisabledWatchdog) { "  paused." } else { "  already off, or couldn'
 try {
 
 Out "Running 'openclaw gateway restart' (graceful stop + start)..."
+$restartAt = Get-Date
 $r = Invoke-OpenClawCommand "gateway restart" 300
 $r.Output -split "`r?`n" | Where-Object { $_ } | ForEach-Object { Out "  $_" }
 # This CLI command has a known short internal timeout (~181s) and can report a non-zero exit
@@ -5982,14 +6134,14 @@ $r.Output -split "`r?`n" | Where-Object { $_ } | ForEach-Object { Out "  $_" }
 # the real port state afterward rather than trusting its own exit code alone.
 
 Out "Polling port 18789..."
-Wait-GatewayPort 300 1800 $false
+Wait-GatewayPort 300 1800 $false $restartAt
 $up = $script:GatewayUp
 
 if ($up) {
     Out "Gateway restarted and confirmed up."
     Out "__RESULT__:OK"
 } else {
-    Out "Gateway did not come back up (waited while a gateway process was alive) -- see log above."
+    Out "Gateway did not come back up$(if ($script:GaveUp) { ": $($script:GaveUp)." } else { ' (waited while a gateway process was alive) -- see log above.' })"
     Out "__RESULT__:FAIL"
 }
 
@@ -6026,8 +6178,7 @@ $targets += Get-ChildItem "$env:APPDATA\npm" -Filter "openclaw-update-runtime-*"
 # each. Only those older than a week, so never one it's working with.
 $targets += Get-ChildItem "$env:APPDATA\npm\node_modules" -Directory -Force -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -match '^\.openclaw\.(package-backup-[\d-]+|update-stage-\w+|shim-backup-\w+)$' -and $_.CreationTime -lt (Get-Date).AddDays(-7) -and $_.LastWriteTime -lt (Get-Date).AddDays(-7) }
-# Half an archive each, from backups that were cut off.
-$targets += Get-ChildItem "$env:USERPROFILE\OpenClawBackups" -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -lt (Get-Date).AddDays(-1) -and $_.LastWriteTime -lt (Get-Date).AddDays(-1) }
+$targets += Get-CutOffBackups "$env:USERPROFILE\OpenClawBackups" ([datetime]::MinValue) ((Get-Date).AddDays(-1))
 # The version before the current one, which this tool keeps for a quick roll-back.
 $targets += Get-ChildItem "$env:APPDATA\npm" -Directory -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -in '.openclaw-next', '.openclaw-previous', '.openclaw-previous-old' }
 
@@ -6952,7 +7103,9 @@ if ($up) {
     if ($owner -and $owner.ProcessName -ne 'node') {
         New-DiagResult 'gateway' 'FAIL' 'Gateway' "Port 18789 is taken by $($owner.ProcessName) (PID $($owner.Id))." "The gateway needs port 18789. Close $($owner.ProcessName), or change OpenClaw's port (openclaw config set gateway.port <port>) -- but this tool and the watchdog expect 18789."
     } elseif ($alive) {
-        New-DiagResult 'gateway' 'WARN' 'Gateway' 'The gateway process is running but not answering yet.' "It's either still starting up (with some plugins that can take 15 minutes or more) or stuck. The watchdog restarts a gateway that hasn't answered for 15 minutes. Start-up times are in Uptime history > Daily Digests."
+        $was = Get-GatewayAnswered ([int](Get-GatewayLockHolder).Pid)
+        if ($null -ne $was) { New-DiagResult 'gateway' 'WARN' 'Gateway' "The gateway has stopped answering$(if ($was -gt [datetime]::MinValue) { ". It last did at $($was.ToString('HH:mm'))" })." "Its process still runs, and it isn't starting: it has answered before. So it's busy, or it hangs. The watchdog restarts a gateway that hasn't answered for 15 minutes; Restart Gateway does it right away." }
+        else { New-DiagResult 'gateway' 'WARN' 'Gateway' 'The gateway process is running but not answering yet.' "It's either still starting up ($(Get-StartTimesText)) or stuck. The watchdog restarts a gateway that hasn't answered for 15 minutes. Start-up times are in Uptime history > Daily Digests." }
     } else {
         $h = Get-GatewayLockHolder
         if ($h.State -eq 'blocker') {
@@ -6960,7 +7113,10 @@ if ($up) {
         } elseif ($h.State -eq 'stale') {
             New-DiagResult 'gateway' 'FAIL' 'Gateway' 'Down, and its lock was left behind by a process that no longer exists.' "$(if ($h.NowIs) { "Windows has given that process's number ($($h.Pid)) to another program since: $($h.NowIs). OpenClaw takes that one for a running gateway, and doesn't start. " })Stopping the gateway with Task Scheduler (or a crash) skips OpenClaw's own shutdown, so its state lock can stay marked as held. The fix runs 'openclaw gateway stop --force' to release it properly, then starts the gateway task." 'release-lock' 'Release the lock and start the gateway'
         } elseif ($gt -and "$($gt.State)" -ne 'Disabled') {
-            New-DiagResult 'gateway' 'FAIL' 'Gateway' 'Down, and nothing is starting it.' 'No gateway process is running and nothing holds its lock. The fix starts the gateway task.' 'start-gateway' 'Start the gateway'
+            # Not one from before it last answered: it has run since.
+            $since = (Get-Date).AddDays(-1); try { $up0 = [datetime]([IO.File]::ReadAllText((Join-Path $oc 'watchdog-state.json')) | ConvertFrom-Json).lastUp; if ($up0 -gt $since) { $since = $up0 } } catch {}
+            $gaveUp = Get-StartFailure $since
+            New-DiagResult 'gateway' 'FAIL' 'Gateway' $(if ($gaveUp) { "Down: it gave up at $($gaveUp.At.ToString('HH:mm')) while it was starting. $($gaveUp.Why.Substring(0, 1).ToUpper())$($gaveUp.Why.Substring(1))." } else { 'Down, and nothing is starting it.' }) "No gateway process is running and nothing holds its lock. The fix starts the gateway task.$(if ($gaveUp -and -not $gaveUp.Passes) { ' It will only stay up once that is put right.' })" 'start-gateway' 'Start the gateway'
         } else {
             New-DiagResult 'gateway' 'FAIL' 'Gateway' 'Down.' 'Fix the gateway task first (above).'
         }
@@ -7057,9 +7213,9 @@ if (-not $tray -or "$($tray.State)" -eq 'Disabled') {
 $alerts = $null
 try { $alerts = Get-Content (Join-Path $oc 'upgrade-tool-alerts.json') -Raw -ErrorAction Stop | ConvertFrom-Json } catch {}
 if ($alerts -and $alerts.webhook) {
-    New-DiagResult 'alerts' 'OK' 'Phone alerts' 'A Discord webhook is set up' 'Pick which alerts are sent in Settings.'
+    New-DiagResult 'alerts' 'OK' 'Phone alerts' 'Set up' 'Pick which alerts are sent in Settings.'
 } else {
-    New-DiagResult 'alerts' 'INFO' 'Phone alerts' 'No phone alerts set up' 'With a Discord webhook, the watchdog tells you when the gateway goes down, comes back, or starts slowly, even when you are away from the PC.' 'ui-settings' 'Open Settings'
+    New-DiagResult 'alerts' 'INFO' 'Phone alerts' 'No phone alerts set up' 'With Discord, Telegram, Slack or the free app ntfy, the watchdog tells you when the gateway goes down, comes back, or starts slowly, even when you are away from the PC.' 'ui-settings' 'Open Settings'
 }
 
 # --- How the gateway has been running (from the watchdog's daily digest) ------------------------
@@ -7630,7 +7786,7 @@ function Protect-ReportText([string]$t) {
     $u = [regex]::Escape($env:USERNAME)
     $t = $t -replace "(?i)\\Users\\$u\b", '\Users\<user>' -replace "(?i)/Users/$u\b", '/Users/<user>'
     $t = $t -replace "(?i)\b$([regex]::Escape($env:COMPUTERNAME))\b", '<pc>'
-    $t = $t -replace '(?i)https?://(discord(app)?\.com/api/webhooks|hooks\.slack\.com)/\S+', '<webhook>'
+    $t = $t -replace '(?i)https?://((ptb\.|canary\.)?discord(app)?\.com/api/webhooks|hooks\.slack\.com|api\.telegram\.org|ntfy\.[\w.-]+(:\d+)?)/\S+', '<webhook>'
     $t = $t -replace '[\w.+-]+@[\w-]+\.[\w.-]+', '<email>'
     $t = $t -replace '(?i)\b(token|key|secret|password|auth|bearer)\b(["'':=\s]+)[^\s"'',;]{8,}', '$1$2<redacted>'
     $t = $t -replace '\b(sk|xox[abp]|ghp|gho|github_pat)[-_][A-Za-z0-9_-]{10,}', '<redacted>'
@@ -7982,7 +8138,7 @@ try {
 
     Out "Starting the gateway ('$TaskName' task)..."
     try { Start-ScheduledTask -TaskName $TaskName -ErrorAction Stop } catch { Out "  Start-ScheduledTask reported: $($_.Exception.Message)" }
-    Out "Waiting for the gateway to listen on port 18789 (start-ups can take 10-20 minutes)..."
+    Out "Waiting for the gateway to listen on port 18789 ($(Get-StartTimesText))..."
     Wait-GatewayPort 300 2700 $false
     if (-not $script:GatewayUp) { throw 'gateway' }
     Out "Gateway is up on Node $Version."
@@ -8634,7 +8790,7 @@ function Show-WatchedIssues {
     $lblTop.Location = New-Object System.Drawing.Point(15, 10)
     $lblTop.Size = New-Object System.Drawing.Size(835, 36)
     $lblTop.Anchor = "Top, Left, Right"
-    $lblTop.Text = "OpenClaw issues you're watching on GitHub. The watchdog checks them every 6 hours while the gateway is up and tells you (and Discord, if set up) when one is closed or reopened, or a release ships its fix or part of it. Double-click one to open it."
+    $lblTop.Text = "OpenClaw issues you're watching on GitHub. The watchdog checks them every 6 hours and tells you when one is closed or reopened, or a release has a fix for it. Double-click one to open it."
     $dlg.Controls.Add($lblTop)
 
     $list = New-Object System.Windows.Forms.ListView
@@ -8995,13 +9151,14 @@ function Show-QuickSetup {
     # Phone alerts
     $alertCfg = Get-AlertConfig
     $g2 = & $mk GroupBox $dlg 12 360 580 92 "Phone alerts (optional)"
-    $lblHook = & $mk Label $g2 12 25 138 20 "Discord webhook URL:"
+    $lblHook = & $mk Label $g2 12 25 138 20 "Address to send to:"
     $txtHook = & $mk TextBox $g2 152 22 283 22 $null
     $txtHook.UseSystemPasswordChar = $true
     $btnTest = & $mk Button $g2 445 20 120 26 "Send test"
     Set-FlatButtonStyle $btnTest
-    $lnkHow = & $mk LinkLabel $g2 152 52 95 18 "How to get one"
-    $lblTest = & $mk Label $g2 252 52 318 34 $(if ($alertCfg.Webhook) { "A webhook is already saved; paste a new one only to replace it." } else { "Gateway down, back up and fixed alerts on your phone, even when this tool isn't running." })
+    $lnkHow = & $mk LinkLabel $g2 152 50 95 18 "How to get one"
+    $lnkNtfy = & $mk LinkLabel $g2 152 68 95 18 "Use ntfy"
+    $lblTest = & $mk Label $g2 252 52 318 34 $(if ($alertCfg.Webhook) { "An address is already saved; paste another only to replace it." } else { "Gateway down, back up and fixed alerts on your phone, even when this tool isn't running." })
     $lblTest.ForeColor = $gray; $lblTest.Font = $small
 
     # OpenClaw's own fixes
@@ -9024,26 +9181,24 @@ function Show-QuickSetup {
     $btnSkip.DialogResult = [System.Windows.Forms.DialogResult]::Cancel
     $dlg.CancelButton = $btnSkip
 
-    $hookPattern = '^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+'
-    $lnkHow.Add_Click({ Start-Process 'https://support.discord.com/hc/en-us/articles/228383668-Intro-to-Webhooks' })
+    $lnkHow.Add_Click({ Start-Process $alertHelpUrl }.GetNewClosure())
+    $lnkNtfy.Add_Click({ $u = Request-NtfyUrl $dlg; if ($u) { $txtHook.Text = $u; $lblTest.ForeColor = $colorText; $lblTest.Text = 'Now click Send test, then Apply.' } }.GetNewClosure())
     $btnTest.Add_Click({
         try {
-            $url = $txtHook.Text.Trim()
-            if (-not $url) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "Paste a webhook URL first."; return }
-            if ($url -notmatch $hookPattern) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "That isn't a Discord webhook URL."; return }
+            $dlg.Cursor = 'WaitCursor'; try { $url = Read-AlertUrl $txtHook } catch { $lblTest.ForeColor = $colorBad; $lblTest.Text = $_.Exception.Message; return } finally { $dlg.Cursor = 'Default' }
+            if (-not $url) { $lblTest.ForeColor = $colorBad; $lblTest.Text = "Paste an address first, or use ntfy."; return }
             $lblTest.ForeColor = $colorText; $lblTest.Text = "Sending..."; $dlg.Cursor = 'WaitCursor'; $dlg.Refresh()
             $res = Send-AlertNow '' 'Test from the Unofficial Upgrade Tool for OpenClaw' 'Phone alerts are set up. Gateway down / back up / auto-fix messages will arrive here.' $url
             $dlg.Cursor = 'Default'
-            if ($res -eq 'sent') { $lblTest.ForeColor = $colorGood; $lblTest.Text = "Sent -- check Discord." }
+            if ($res -eq 'sent') { $lblTest.ForeColor = $colorGood; $lblTest.Text = "Sent. Has it arrived?" }
             else { $lblTest.ForeColor = $colorBad; $lblTest.Text = $res }
         } catch { $dlg.Cursor = 'Default'; $lblTest.Text = "failed: $($_.Exception.Message)" }
     }.GetNewClosure())
     $btnApply.Add_Click({
-        $url = $txtHook.Text.Trim()
-        if ($url -and $url -notmatch $hookPattern) {
-            [void]$msgBox.Show($dlg, "That doesn't look like a Discord webhook URL (https://discord.com/api/webhooks/...). Clear it to skip phone alerts.", "Quick setup", "OK", "Warning")
+        $dlg.Cursor = 'WaitCursor'; try { [void](Read-AlertUrl $txtHook) } catch {
+            $dlg.Cursor = 'Default'; [void]$msgBox.Show($dlg, "$($_.Exception.Message) Clear it to skip phone alerts.", "Quick setup", "OK", "Warning")
             return
-        }
+        } finally { $dlg.Cursor = 'Default' }
         $dlg.DialogResult = [System.Windows.Forms.DialogResult]::OK
     }.GetNewClosure())
 
@@ -9323,9 +9478,9 @@ try {
     Repair-Plugins $(if ($ToVersion) { $ToVersion } else { $installed }) | ForEach-Object { Out $_ }
     try { if ((Get-TaskQuick $TaskName -Stop).State -eq 'Disabled') { Out '  Doctor left the gateway task disabled -- turning it back on.'; Enable-ScheduledTask -TaskName $TaskName | Out-Null } } catch { Out "  Could not check the task: $($_.Exception.Message)" }
     Start-GatewayTask $TaskName $offlineFrom
-    Out 'Waiting for the gateway to listen on port 18789 (start-ups can take 10-20 minutes)...'
+    Out "Waiting for the gateway to listen on port 18789 ($(Get-StartTimesText))..."
     Wait-GatewayPort 300 2700 $StopOthers
-    if (-not $script:GatewayUp) { throw "the gateway didn't come up with the restored state" }
+    if (-not $script:GatewayUp) { throw "the gateway didn't come up with the restored state$(if ($script:GaveUp) { ": $($script:GaveUp)" })" }
     $off = Format-Took ($script:PortUpAt - $offlineFrom).TotalSeconds
     Out "The gateway is up, with the restored state$(if ($pkg) { " and OpenClaw $ToVersion" }). It was offline for $off."
     if ($pkg) {
@@ -10352,7 +10507,7 @@ function Save-PluginTests($tests) {
 
 # One background job for both directions: turn the plugin off/on, restart the gateway, wait for
 # OpenClaw to log the end of its start-up, and report how long it took (__STARTUP__:<sec>|<top 3>).
-$pluginJobScriptText = "param(`$PluginId, `$Action)`r`n" + $invokeOpenClawCommandSrc + @'
+$pluginJobScriptText = "param(`$PluginId, `$Action, `$TaskName)`r`n" + $invokeOpenClawCommandSrc + @'
 function Out($m) { Write-Output $m }
 $verb = if ($Action -eq 'on') { 'enable' } else { 'disable' }
 Out "Turning the '$PluginId' plugin $Action ('openclaw plugins $verb $PluginId')..."
@@ -10372,7 +10527,7 @@ try {
     $r = Invoke-OpenClawCommand "gateway restart" 300
     $r.Output -split "`r?`n" | Where-Object { $_.Trim() } | ForEach-Object { Out "  $_" }
     Out "Waiting for the gateway to listen on port 18789..."
-    Wait-GatewayPort 300 2400 $false
+    Wait-GatewayPort 300 2400 $false $restartAt
     if (-not $script:GatewayUp) { Out "The gateway didn't come back up -- see above."; Out "__RESULT__:FAIL"; return }
     Out "Gateway is listening. Waiting for OpenClaw to log the end of its start-up..."
     $deadline = (Get-Date).AddMinutes(30); $found = $null; $lastNote = Get-Date
@@ -10422,7 +10577,7 @@ function Start-PluginJob([string]$Id, [string]$Action) {
     $lblStatus.ForeColor = $colorText
     $script:jobKind = "plugintest"
     Write-RunMarker "==== Plugin test started: $Id $Action ===="
-    $script:bgRun = Start-BackgroundScript -ScriptText $pluginJobScriptText -ArgumentList @($Id, $Action)
+    $script:bgRun = Start-BackgroundScript -ScriptText $pluginJobScriptText -ArgumentList @($Id, $Action, $TaskName)
     $script:timer.Start()   # the main window's job timer (not a dialog's)
 }
 
@@ -10730,7 +10885,7 @@ $btnRestartGateway.Add_Click({
     $lblStatus.Text = "Restarting gateway..."
     $script:jobKind = "restart"
     Write-RunMarker "==== Restart Gateway started ===="
-    $script:bgRun = Start-BackgroundScript -ScriptText $restartScriptText -ArgumentList @()
+    $script:bgRun = Start-BackgroundScript -ScriptText $restartScriptText -ArgumentList @($TaskName)
     $script:timer.Start()
   } catch {
     Log "RESTART CLICK ERROR: $($_.Exception.Message)"

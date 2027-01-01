@@ -11,7 +11,11 @@ Invoke-Tests {
     foreach ($d in 1, 2, 3) { $p = New-Backup "2026-01-0${d}T04-00-00.000-06-00"; (Get-Item -LiteralPath $p).LastWriteTime = [datetime]"2026-01-0$d 04:00" }
     Set-Content "$b\my own notes.txt" 'x'; Set-Content "$nas\holiday.jpg" 'x'
     # Two backups that were cut off, one of them just now: that one may still be at work.
+    # And what they had in the Temp folder. One that began 3 days ago is still at work; and names that are somebody else's.
     foreach ($d in 3, 0) { $p = New-Item -ItemType Directory "$b\.openclaw-backup-publish-$d"; Set-Content "$($p.FullName)\archive.tar.gz.tmp" 'half'; $p.CreationTime = $p.LastWriteTime = (Get-Date).AddDays(-$d) }
+    $id = '0-1c8c-4143-aa87-29778ef8383a'
+    foreach ($n in @(@("owned-aaaaaaa$id", 3), @("retired-bbbbbbb$id", 3), @("owned-ccccccc$id", 0), @("owned-ddddddd$id", 3), @('of-mine', 3), @("owned-aaaaaaa$id-2", 3))) { $p = New-Item -ItemType Directory "$env:TEMP\openclaw-backup-$($n[0])"; Set-Content "$($p.FullName)\config-0" 'keys'; Set-Content "$($p.FullName)\owner.sqlite" ''; $p.CreationTime = (Get-Date).AddDays(-$n[1]) }
+    $open = [IO.File]::Open("$env:TEMP\openclaw-backup-owned-ddddddd$id\owner.sqlite", 'Open', 'ReadWrite', 'ReadWrite, Delete')
 
     Settings @{ enabled = $true; keep = 3; test = $true; copyTo = $nas }; $o = Run
     Check 'made, tested, copied, oldest deleted' ($o[-1] -eq '__BACKUP__:ok' -and (Names $b).Count -eq 3 -and (Names $nas).Count -eq 3 -and -not (Test-Path "$b\2026-01-01*")) "$($o -join ' / ')"
@@ -19,6 +23,9 @@ Invoke-Tests {
     Check 'every database opened' ("$o" -match '\d+ files unpacked, 2 of 2 databases opened')
     Check 'other files left alone' ((Test-Path "$b\my own notes.txt") -and (Test-Path "$nas\holiday.jpg"))
     Check "what a backup that was cut off left behind goes after a day" (-not (Test-Path -LiteralPath "$b\.openclaw-backup-publish-3") -and (Test-Path -LiteralPath "$b\.openclaw-backup-publish-0\archive.tar.gz.tmp"))
+    $left = { @(Get-ChildItem $env:TEMP -Directory -Filter 'openclaw-backup-*' | Sort-Object Name | ForEach-Object { $_.Name -replace "$id", '' -replace '^openclaw-backup-' }) -join ',' }
+    Check 'nor its copy of the settings and databases in the Temp folder, unless the backup is still at work' ((& $left) -eq 'of-mine,owned-aaaaaaa-2,owned-ccccccc,owned-ddddddd' -and (Test-Path "$env:TEMP\openclaw-backup-owned-ddddddd$id\config-0")) (& $left); $open.Dispose()
+    $src = [regex]::Match((Get-ScriptText 'openClawProcSrc'), '(?s)# What backups that were cut off left behind.*?\n\}\r?\n.*?\n\}\r?\n').Value -replace "`r"; Check 'the tool has the same clean-up' ($src.Length -gt 1500 -and ([IO.File]::ReadAllText("$Repo\openclaw-backup.ps1") -replace "`r").Contains($src))
     Rename-Item $nas 'nas-off'; Start-Sleep 1; $o = Run
     Check 'second folder offline: backup kept, copy reported' ($o[-1] -eq '__BACKUP__:copyfail' -and (Status).lastOk -and (Status).copyOk -eq $false -and -not (Status).error) (Status).copyError
     Rename-Item "$Root\nas-off" 'nas'; Start-Sleep 1; $o = Run
@@ -38,6 +45,8 @@ Invoke-Tests {
     Check 'the backup from before the last upgrade is never tidied up' ((Names $b).Count -eq 3 -and (Names $b)[0] -eq $old -and "$o" -match "Keeping $([regex]::Escape($old)) too") "$((Names $b) -join ' ')"
     $big = "$b\2026-12-31T04-00-00.000-06-00-openclaw-backup.tar.gz"; [IO.File]::Create($big).Close(); & fsutil.exe sparse setflag $big | Out-Null; $f = [IO.File]::OpenWrite($big); $f.SetLength(4TB); $f.Close(); (Get-Item $big).LastWriteTime = (Get-Date).AddMinutes(5)
     Settings @{ keep = 3 }; $o = Run; Check 'too little space: refused up front' ($o[-1] -eq '__BACKUP__:fail' -and (Status).error -match '^only .* GB free') (Status).error; Remove-Item $big
+    $was = & $left; $slow = "$h\.openclaw\openclaw-backup-slow.ps1"; Copy-Script 'openclaw-backup.ps1' $slow @{ '$(Get-BackupOptions)" 2700' = '$(Get-BackupOptions)" 3' }; $env:FAKE_MODE = 'hang'; $o = @(& $ThisHost -NoProfile -ExecutionPolicy Bypass -File $slow); $env:FAKE_MODE = ''
+    Check "one that doesn't end is stopped, and nothing of it is left" ($o[-1] -eq '__BACKUP__:fail' -and (Status).error -match '^timed out' -and (& $left) -eq $was -and -not (Test-Path "$b\.openclaw-backup-publish-0000-test")) "$(Status) $(& $left)"
     $m = New-Object Threading.Mutex($false, "Global\OCUT-BK-$PID"); [void]$m.WaitOne(); $o = Run; $m.ReleaseMutex(); Check 'one at a time' ($o[-1] -eq '__BACKUP__:busy')
 
     $doc = "$env:APPDATA\npm\node_modules\openclaw\docs\cli"; New-Item -ItemType Directory -Force $doc | Out-Null; Set-Content "$doc\backup.md" 'Use `--exclude-migration-backups` to omit them.'

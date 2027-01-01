@@ -20,11 +20,15 @@ Invoke-Tests {
     $o = Upgrade '2026.12.17'; Check 'nor does a job that was started without anybody to ask' ($o -match '__RESULT__:FAIL' -and $o -notmatch '__ASK__' -and (& $same)) $o
 
     $env:FAKE_MODE = 'hang'; $ask = New-Ask @{ Nobody = $true; BackupMin = 0.1 }; $o = Upgrade '2026.12.17' $ask
+    $temp = { @(Get-ChildItem $env:TEMP -Directory -Filter 'openclaw-backup-*' | ForEach-Object { $_.Name }) -join ',' }
+    Check 'its copy of the settings and databases in the Temp folder too' ((Get-Content "$h\backup-args.txt") -and -not (& $temp)) (& $temp)
+    $d = New-Item -ItemType Directory "$env:TEMP\openclaw-backup-owned-ac448b78-1c8c-4143-aa87-29778ef8383a"; Set-Content "$($d.FullName)\config-0" 'keys'; Set-Content "$($d.FullName)\owner.sqlite" ''; $d.CreationTime = '2026-01-02 03:04'
     Check "one that doesn't end is stopped, and its half archive removed" ($o -match "it wasn't done after 0\.1 minutes" -and -not @(Get-ChildItem $b -Force).Count -and (& $same)) "$(@(Get-ChildItem $b -Force | ForEach-Object Name) -join ',') $o"
 
     $env:FAKE_MODE = 'fail'; $ask = New-Ask; $script:asked = 0
     $o = Upgrade '2026.12.17' $ask { param($Line) if ($Line -like '__ASK__:?*') { $script:asked++; $env:FAKE_MODE = ''; $ask.Answer = 'again' } }
     Check 'try again: this time there is a backup, and the upgrade goes on' ($script:asked -eq 1 -and $o -match 'Trying the backup again' -and $o -match 'Backup OK' -and $o -match '__RESULT__:OK' -and (Version) -eq '2026.12.17' -and (Backups) -eq 1) $o
+    Check 'with a good backup, what an earlier one had left behind goes' ($o -match 'Removed what a backup that was cut off on Jan 2 had left behind: .*openclaw-backup-owned-ac448b78' -and -not (& $temp)) "$(& $temp) $o"
     [void](Up); $env:FAKE_MODE = 'fail'; $ask = New-Ask
     $o = Upgrade '2026.12.18' $ask { param($Line) if ($Line -like '__ASK__:?*') { $ask.Answer = 'without' } }
     Check 'go on without one' ($o -match 'without a new backup, as you chose' -and $o -match '__RESULT__:OK' -and (Version) -eq '2026.12.18' -and (Backups) -eq 1 -and (& $watched)) $o

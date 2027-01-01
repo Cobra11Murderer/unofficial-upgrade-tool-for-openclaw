@@ -7,7 +7,8 @@ import readline from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { readable, sleep, tilde, toolDir } from './lib/system.mjs';
 import { startJob } from './lib/job.mjs';
-import { checkBefore, goBackList, listBackups, readStatus } from './lib/status.mjs';
+import { checkRestore, deleteBackup, restoreChoices } from './lib/restore.mjs';
+import { checkBefore, goBackList, listBackups, readHoles, readStatus } from './lib/status.mjs';
 import { openInBrowser, openWindow, serve, version } from './lib/server.mjs';
 
 const help = `Unofficial Upgrade Tool for OpenClaw ${version} (macOS)
@@ -18,6 +19,8 @@ const help = `Unofficial Upgrade Tool for OpenClaw ${version} (macOS)
   openclaw-upgrade-tool upgrade          backup, upgrade, check. Asks first; --yes doesn't
   openclaw-upgrade-tool back [version]   goes back to an earlier version; without one, lists them
   openclaw-upgrade-tool backup           makes a backup and checks it
+  openclaw-upgrade-tool restore [number] puts a backup back; without a number, lists them
+  openclaw-upgrade-tool delete <number>  deletes a backup, or what a restore has set aside
   openclaw-upgrade-tool repair           finishes or repairs an update that was cut off
   openclaw-upgrade-tool restart | start | stop   the gateway
 `;
@@ -85,8 +88,27 @@ async function main([what = 'window', ...args]) {
     process.on('SIGINT', () => { if (w.job && !w.job.outcome) say('Something is still running. It ends by itself when that is done.'); else w.close(); });
     await w.whenClosed; return 0;
   }
-  if (what === 'status') { const s = await readStatus(); showStatus(s); return s.problem ? 1 : 0; }
+  if (what === 'status') { const s = await readStatus(); showStatus(s); const h = s.problem ? null : await readHoles(s); if (h?.text) say(h.text); return s.problem ? 1 : 0; }
   if (['backup', 'repair', 'restart', 'start', 'stop'].includes(what)) return follow(startJob(what));
+  if (what === 'restore' || what === 'delete') {
+    const list = restoreChoices();
+    if (!given) {
+      list.forEach((b, i) => say(`  ${i + 1}  ${new Date(b.at).toLocaleString()}  ${b.folder ? 'what was there before a restore' : `backup, ${readable(b.bytes)}`}`));
+      say(list.length ? `Then: openclaw-upgrade-tool ${what} <number>` : 'There is no backup yet.'); return 0;
+    }
+    const pick = list.find(b => b.name === given) ?? (/^\d{1,4}$/.test(given) ? list[given - 1] : null);
+    if (!pick) { say('There is no such backup. Without a number, this lists them.'); return 1; }
+    if (what === 'delete') {
+      if (!await sure(`Delete ${pick.folder ? 'what was there before the restore of' : 'the backup from'} ${new Date(pick.at).toLocaleString()} for good?`, args)) { say('Nothing was deleted.'); return 1; }
+      deleteBackup(pick.name); say(`Deleted: ${tilde(pick.path)}`); return 0;
+    }
+    const s = await readStatus();
+    if (s.problem) { showStatus(s); return 1; }
+    say(`${pick.folder ? 'What was there before the restore of' : 'The backup from'} ${new Date(pick.at).toLocaleString()}`);
+    if (!showChecks(checkRestore(s, pick.name))) return 1;
+    if (!await sure('Put it back?', args)) { say('Nothing was changed.'); return 1; }
+    return follow(startJob('restore', { name: pick.name }));
+  }
   if (['check', 'upgrade', 'back'].includes(what)) {
     const s = await readStatus();
     if (s.problem) { showStatus(s); return 1; }

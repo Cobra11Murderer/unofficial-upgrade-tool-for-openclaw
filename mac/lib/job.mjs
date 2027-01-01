@@ -2,14 +2,16 @@
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { backupDir, duration, openclaw, openclawJson, readable, redact, sleep, tilde, toolDir } from './system.mjs';
 import { addHistory, checkBefore, probe, readStatus, reasonText } from './status.mjs';
+import { restore } from './restore.mjs';
 
 const minutes = n => n * 60000;
 // The tests shorten these.
 export const limits = { backup: minutes(30), answer: minutes(30), update: minutes(75), settle: minutes(20), start: minutes(15), steadyMs: 30000, pollMs: 3000 };
-const titles = { upgrade: 'Upgrade', back: 'Going back', backup: 'Backup', repair: 'Finish or repair', restart: 'Restart', start: 'Start', stop: 'Stop' };
+const titles = { upgrade: 'Upgrade', back: 'Going back', backup: 'Backup', restore: 'Putting a backup back', repair: 'Finish or repair', restart: 'Restart', start: 'Start', stop: 'Stop' };
 
 export class Job extends EventEmitter {
   constructor(kind, { to = '', from = '' } = {}) {
@@ -76,7 +78,7 @@ function stayAwake() {
 
 export function startJob(kind, options = {}) {
   const job = new Job(kind, options), awake = stayAwake();
-  const work = { upgrade: change, back: change, backup: onlyBackup, repair, restart: gateway, start: gateway, stop: gateway }[kind];
+  const work = { upgrade: change, back: change, backup: onlyBackup, restore, repair, restart: gateway, start: gateway, stop: gateway }[kind];
   job.done = (async () => {
     try { await work(job, options); } catch (e) { job.finish('failed', `Something in this tool went wrong: ${e.message}`); }
     if (!job.outcome) job.finish('failed', 'It ended without a result.');
@@ -87,20 +89,47 @@ export function startJob(kind, options = {}) {
 }
 
 // --- Backup
+// What backups that were ended left behind, made between the two times: half an archive in the backup folder, and in the
+// folder for temporary files a copy of OpenClaw's settings and databases, with the keys in them. A backup at work keeps
+// its owner.sqlite locked: then nothing of that time goes. Returns what is gone.
+async function atWork(owner) {
+  if (!fs.existsSync(owner)) return false;
+  try {
+    const { DatabaseSync } = await import('node:sqlite'), d = new DatabaseSync(owner, { timeout: 0 });
+    try { d.exec('BEGIN EXCLUSIVE'); d.exec('ROLLBACK'); return false; } finally { d.close(); }
+  } catch { return true; }
+}
+export async function removeCutOff(dir, since, before = Infinity) {
+  const look = (where, name) => {
+    try {
+      return fs.readdirSync(where).filter(n => name.test(n)).map(n => path.join(where, n)).filter(p => {
+        const s = fs.lstatSync(p), at = s.birthtimeMs || s.ctimeMs;
+        return s.isDirectory() && (!process.getuid || s.uid === process.getuid()) && at >= since && at <= before;
+      });
+    } catch { return []; }
+  };
+  const copies = look(os.tmpdir(), /^openclaw-backup-(owned|retired)-([a-z0-9]{6}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$/i), gone = [];
+  let busy = false;
+  for (const c of copies) if (await atWork(path.join(c, 'owner.sqlite'))) busy = true; else gone.push(c);
+  if (!busy) gone.push(...look(dir, /^\.openclaw-backup-publish-/));
+  return gone.filter(p => { try { fs.rmSync(p, { recursive: true, force: true }); return true; } catch { return false; } });
+}
 async function makeBackup(job) {
   const dir = backupDir();
   try { fs.mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch (e) { return { why: `the folder ${tilde(dir)} can't be made (${e.code ?? e.message})` }; }
-  const args = ['backup', 'create', '--output', dir, '--verify', '--json'], options = { timeoutMs: limits.backup, signal: job.abort.signal, onLine: (l, from) => { if (from === 'err' && !/^Backup progress:/.test(l)) job.say(l); } };
+  const args = ['backup', 'create', '--output', dir, '--verify', '--json'], options = { timeoutMs: limits.backup, signal: job.abort.signal, onLine: (l, from) => { if (from === 'err' && !/^Backup progress:/.test(l)) job.say(l); } }, since = Date.now() - 1000;
   // OpenClaw's own copies from before each change of the databases' format would only make it bigger. Older versions don't know the option.
   let r = await openclawJson([...args, '--exclude-migration-backups'], options);
   if (r.code !== 0 && /unknown option/i.test(r.err + r.out)) r = await openclawJson(args, options);
-  if (job.abort.signal.aborted) return { cancelled: true };
+  if (job.abort.signal.aborted) { await removeCutOff(dir, since); return { cancelled: true }; }
   const file = r.value?.archivePath;
   if (r.code === 0 && file && r.value.verified !== false && fs.existsSync(file)) {
     try { fs.chmodSync(file, 0o600); } catch {}
     job.backup = file; job.say(`Backup: ${tilde(file)} (${readable(fs.statSync(file).size)})`); job.changed();
+    for (const p of await removeCutOff(dir, 0, Date.now() - 24 * 3600000)) job.say(`Removed what an earlier backup that was cut off had left behind: ${tilde(p)}`);
     return { file };
   }
+  await removeCutOff(dir, since);
   return { why: r.timedOut ? `it wasn't done after ${duration(limits.backup)}` : redact((r.err || r.out).trim().split('\n').filter(l => !/^Backup progress:/.test(l)).slice(-2).join(' ')) || `the command ended with ${r.code}` };
 }
 async function onlyBackup(job) {
@@ -203,8 +232,8 @@ function record(job, before, done) {
   addHistory({ at: new Date().toISOString(), kind: job.kind, from: before.installed, to: job.to, status: job.runStatus ?? done.outcome ?? 'succeeded', offlineMs: job.offlineMs, backup: job.backup });
 }
 // True once the gateway has answered as ready for a while without a gap.
-async function steady(url) {
-  const until = Date.now() + limits.start;
+export async function steady(url, max = limits.start) {
+  const until = Date.now() + max;
   let since = 0;
   while (Date.now() < until) {
     if ((await probe(url)).ready) { since ||= Date.now(); if (Date.now() - since >= limits.steadyMs) return true; } else since = 0;
@@ -224,24 +253,27 @@ async function repair(job) {
   job.finish('done', `Finished. OpenClaw ${s.installed} is installed${s.gateway?.ready ? ', and the gateway runs' : ', and the gateway is not running'}.`);
 }
 
+// How long to wait after `gateway start`. The command gives up on a slow start before the gateway does (exit code 2).
+export const patience = r => r.code === 0 || r.code === 2 ? limits.start : Math.min(limits.start, minutes(2));
+// Outside of Terminal, OpenClaw stops a gateway only with --force. It still ends in an orderly way. Older versions may
+// not know that option for "stop".
+export async function stopService(job) {
+  const options = { timeoutMs: limits.start, onLine: l => job.say(l) }, r = await openclaw(['gateway', 'stop', '--force'], options);
+  return r.code !== 0 && /unknown option/i.test(r.err + r.out) ? openclaw(['gateway', 'stop'], options) : r;
+}
 async function gateway(job) {
   job.canCancel = false;
   job.step('gateway', { restart: 'Restarting the gateway', start: 'Starting the gateway', stop: 'Stopping the gateway' }[job.kind]);
   const s = await readStatus();
   if (s.gateway?.byApp) return job.finish('failed', "This gateway belongs to OpenClaw's Mac app. Start and stop it there.");
   if (!s.gateway?.service) return job.finish('failed', "The gateway isn't a service of this Mac, so this tool can't do that. OpenClaw makes it one with: openclaw gateway install");
-  const options = { timeoutMs: limits.start, onLine: l => job.say(l) }, stop = job.kind === 'stop';
-  // Outside of Terminal, OpenClaw stops a gateway only with --force. It still ends in an orderly way. Older versions may
-  // not know that option for "stop".
-  let r = await openclaw(['gateway', job.kind, ...(stop ? ['--force'] : [])], options);
-  if (stop && r.code !== 0 && /unknown option/i.test(r.err + r.out)) r = await openclaw(['gateway', 'stop'], options);
+  const stop = job.kind === 'stop', r = stop ? await stopService(job) : await openclaw(['gateway', job.kind], { timeoutMs: limits.start, onLine: l => job.say(l) });
   if (stop) {
     const p = await probe(s.gateway.url), why = redact((r.err || r.out).trim().split('\n').at(-1) ?? '');
     return job.finish(p.up ? 'failed' : 'done', p.up ? `The gateway still answers.${r.code !== 0 && why ? ` OpenClaw says: ${why}` : ''}` : 'The gateway is stopped. It starts again when you log in, or with Start.');
   }
-  // The command gives up on a slow start before the gateway does (exit code 2), so look for ourselves.
   job.step('healthy', 'Waiting until the gateway is ready');
-  const until = Date.now() + (r.code === 0 || r.code === 2 ? limits.start : Math.min(limits.start, minutes(2)));
+  const until = Date.now() + patience(r);
   while (Date.now() < until) { if ((await probe(s.gateway.url)).ready) return job.finish('done', 'The gateway runs.'); await sleep(limits.pollMs); }
   job.finish('failed', `The gateway didn't become ready. ${redact((r.err || r.out).trim().split('\n').at(-1) ?? '')}`);
 }

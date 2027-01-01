@@ -59,9 +59,12 @@ Behavior:
 - Waits while the upgrade tool is at work (an upgrade, a restore, ...). If that was cut off, because the
   PC restarted or the tool was closed, it says so and watches the gateway again.
 - On a PC where OpenClaw has no gateway yet, it waits without a word until there is one.
+- When the PC has only just started, it stays until the gateway has started too (-PcStartWaitSec), to give it
+  full speed from its first seconds and to see when it answers. The log says so (PC START), and upgrade
+  results don't hold it against the OpenClaw version.
 - Low disk space: notifies once when the system drive has less than $LowDiskGB GB free (and again under
   2 GB), with what it was a week ago and what of OpenClaw's own could be cleared.
-- If a Discord webhook is set up in the upgrade tool's Settings, posts its alerts there too.
+- If phone alerts are set up in the upgrade tool's Settings (Discord, Telegram, Slack or ntfy), sends its alerts there too.
 
 Toast notifications use the BurntToast module if it's installed, otherwise Windows' own toast
 API through Windows PowerShell (always present), so they work on a fresh install too.
@@ -91,6 +94,9 @@ param(
     [int]$SlowProbeSec = 30,
     # Just gone down, with its port still open: asked once more at the end of the run, for up to this long (0 = off).
     [int]$AskAgainSec = 60,
+    # The PC has only just started, and the gateway not yet (its own task often waits a minute or two): stay for it,
+    # up to this many seconds. Less than the 5 minutes to the next run. 0 turns it off.
+    [int]$PcStartWaitSec = 270,
     # Early warning: seconds of main-thread stalls within 10 minutes (or one stall of 60+ s) that
     # count as "struggling" while the gateway still answers. 0 turns it off.
     [int]$StallWarnSec = 240,
@@ -340,6 +346,34 @@ function Get-LockHolder {
 }
 function Get-LockHolderText { (Get-LockHolder).Text }
 
+# How long the gateway's last start-ups took on this PC, for "this can take...". From the watchdog's list.
+function Get-StartTimesText([string]$File = "$env:USERPROFILE\.openclaw\logs\startup-history.csv") {
+    $s = @(try { [IO.File]::ReadAllLines($File) | Select-Object -Skip 1 | Select-Object -Last 5 | ForEach-Object { [double]::Parse(($_ -split ',')[1], [Globalization.CultureInfo]::InvariantCulture) } | Sort-Object } catch {})
+    if (-not $s.Count) { return 'a start-up can take several minutes' }
+    $f = { param($v) $(if ($v -lt 90) { "$([math]::Round($v)) s" } else { "$([math]::Round($v / 60)) min" }) }; $a = & $f $s[0]; $b = & $f $s[-1]
+    if ($s.Count -eq 1) { "the last start-up here took $a" } elseif ($a -eq $b) { "the last $($s.Count) start-ups here took about $a" } else { "the last $($s.Count) start-ups here took $a to $b" }
+}
+# Why the gateway gave up by itself while it was starting: OpenClaw writes a small report each time. On one PC that was
+# 13 times in eleven weeks, 9 of them because Tailscale wasn't ready yet so soon after Windows had started. Passes: the
+# next try can work.
+function Read-StartFailure([IO.FileInfo]$File) {
+    $m = ''; try { $m = "$(([IO.File]::ReadAllText($File.FullName) | ConvertFrom-Json).error.message)" } catch {}
+    # Nothing in it that could be a key: this goes into messages.
+    $m = ($m.Replace($env:USERPROFILE, '~') -replace '[\w+=-]{24,}', '...' -replace '\s+', ' ').Trim(' .'); if ($m.Length -gt 160) { $m = $m.Substring(0, 157) + '...' }
+    $passes = $true
+    $why = $(if ($m -match 'NeedsLogin|NeedsMachineAuth') { $passes = $false; "Tailscale isn't signed in" }
+             elseif ($m -match 'state: Stopped') { $passes = $false; 'Tailscale is switched off' }
+             elseif ($m -match 'state: (NoState|Starting)|Tailscale .*not (become )?ready') { "Tailscale wasn't ready yet" }
+             elseif ($m -match 'timed out|timeout') { "something took too long ($m)" }
+             else { $passes = $false; $(if ($m) { $m } else { "its report doesn't say why" }) })
+    [pscustomobject]@{ At = $File.LastWriteTime; Why = $why; Passes = $passes; Text = "the gateway gave up at $($File.LastWriteTime.ToString('HH:mm')) while it was starting: $why." }
+}
+# The last one after $Since, if there is one.
+function Get-StartFailure([datetime]$Since, [string]$Dir = "$env:USERPROFILE\.openclaw\logs\stability") {
+    $f = @(Get-ChildItem -LiteralPath $Dir -Filter 'openclaw-stability-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -like '*startup_failed.json' -and $_.LastWriteTime -gt $Since } | Sort-Object LastWriteTime)[-1]
+    if ($f) { Read-StartFailure $f }
+}
+
 # Why the gateway isn't answering, in plain words, from what can be seen without OpenClaw's help:
 # the gateway task, the port, the state lock and the disk. Code is what the auto-fixes go by.
 function Get-DownCause($h) {
@@ -377,7 +411,8 @@ function Get-DownCause($h) {
             if ("$($state.answered)" -eq "$($h.Pid)") { return & $c 'frozen' "the gateway process (PID $($h.Pid)) still runs, but doesn't listen on port $Port any more.$disk" "The watchdog restarts a gateway that stays like this for $StuckAfterMin min." }
             $age = if ($h.Started) { " for {0:N0} min" -f ((Get-Date) - $h.Started).TotalMinutes } else { '' }
             $phase = if ($h.Phase) { " (phase: $($h.Phase))" } else { '' }
-            return & $c 'starting' "the gateway process (PID $($h.Pid)) has been starting$age$phase and isn't answering yet.$disk" "Start-ups here can take 10-20 minutes."
+            $usual = Get-StartTimesText
+            return & $c 'starting' "the gateway process (PID $($h.Pid)) has been starting$age$phase and isn't answering yet.$disk" "$($usual.Substring(0, 1).ToUpper())$($usual.Substring(1))."
         }
         'unreadable' { return & $c 'lock-unreadable' "the gateway's lock file can't be read ($($h.Text)).$disk" '' }
     }
@@ -563,6 +598,18 @@ function Get-NewErrors($d, [datetime]$Start, [datetime]$End, [datetime]$Until) {
         [pscustomobject]@{ Msg = $k; Count = $sum[$k] }
     }
 }
+# When the user signed in to Windows, as far back as Windows' System log goes. Reading that takes no admin rights.
+function Get-SignIns([double]$Days) {
+    $r = $null
+    try {
+        $me = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $r = New-Object System.Diagnostics.Eventing.Reader.EventLogReader (New-Object System.Diagnostics.Eventing.Reader.EventLogQuery 'System', 'LogName',
+            "*[System[Provider[@Name='Microsoft-Windows-Winlogon'] and EventID=7001 and TimeCreated[timediff(@SystemTime) <= $([long]($Days * 86400000))]] and EventData[Data[@Name='UserSid']='$me']]")
+        while ($e = $r.ReadEvent()) { $e.TimeCreated; $e.Dispose() }
+    } catch {} finally { if ($r) { $r.Dispose() } }
+}
+# The gateway is down because the PC has only just started: found so within this many minutes of the sign-in.
+$pcStartMin = 6
 function Get-ImpactData {
     $d = @{ Outages = New-Object System.Collections.ArrayList; Stalls = New-Object System.Collections.ArrayList
             Starts = New-Object System.Collections.ArrayList; Days = New-Object System.Collections.ArrayList; Load = @{} }
@@ -575,13 +622,20 @@ function Get-ImpactData {
     }
     # On average while a gateway started. $null if not known.
     $busyAt = { param([datetime]$From, [datetime]$To) $n = 0; $s = 0.0; for ($t = $From.Date.AddMinutes([math]::Floor($From.TimeOfDay.TotalMinutes) - 1); $t -le $To.AddMinutes(1); $t = $t.AddMinutes(1)) { if ($d.Load.ContainsKey($t)) { $s += $d.Load[$t]; $n++ } }; $(if ($n) { $s / $n }) }
-    foreach ($f in @(Get-ChildItem $logDir -Filter 'watchdog-*.log' -ErrorAction SilentlyContinue)) {
+    # A PC that starts, with the gateway a few minutes after it, is no failure of the version that's installed: on
+    # 2026-12-31 one such start made OpenClaw 2026.12.23 "worse". How long the gateway takes to start is compared by
+    # itself. One that then didn't come up within an hour counts. Before v1.29.0 the log didn't say (PC START).
+    $signIns = @(Get-SignIns 60); $pc = $false
+    foreach ($f in @(Get-ChildItem $logDir -Filter 'watchdog-*.log' -ErrorAction SilentlyContinue | Sort-Object Name)) {
         foreach ($line in [IO.File]::ReadAllLines($f.FullName)) {
-            if ($line -match '^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] RECOVERED: .*down since (.+?)\)\.?$') {
+            if ($line -match '^\[[^\]]+\] (PC START: |DOWN: .*down for 0\.0 min)') { $pc = $Matches[1] -ceq 'PC START: ' }
+            elseif ($line -match '^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] RECOVERED: .*down since ([^)]+)\)') {
                 try {
                     $end = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm:ss', $impactCulture)
                     $start = [datetime]::Parse($Matches[2], $impactCulture)
                     if (@($skip | Where-Object { [math]::Abs(($_ - $start).TotalSeconds) -le 90 }).Count) { continue }
+                    $byPc = $pc -or @($signIns | Where-Object { ($start - $_).TotalMinutes -gt -1 -and ($start - $_).TotalMinutes -lt $pcStartMin }).Count; $pc = $false
+                    if ($byPc -and ($end - $start).TotalMinutes -lt 60) { continue }
                     [void]$d.Outages.Add([pscustomobject]@{ Start = $start; End = $end })
                 } catch {}
             }
@@ -658,6 +712,7 @@ function Format-ImpactSec($s) { if ($null -eq $s) { 'n/a' } else { "{0}m {1:00}s
 # On 2026-12-24 this called OpenClaw 2026.12.17 "worse", after days of compiling and testing on this PC. So
 # freezes and start-ups are compared for the times the PC wasn't busy, if both sides have enough of those;
 # otherwise a change that a busier (or less busy) PC could explain doesn't count for or against the version.
+# Nor does a single outage more or less than the time before would make one expect: that's chance.
 function Compare-ImpactWindows($b, $a) {
     $rows = New-Object System.Collections.ArrayList
     $defs = @(
@@ -669,7 +724,8 @@ function Compare-ImpactWindows($b, $a) {
     )
     $known = $null -ne $b.BusyPct -and $null -ne $a.BusyPct
     $busier = $(if (-not $known -or [math]::Abs($a.BusyPct - $b.BusyPct) -lt 10) { 0 } elseif ($a.BusyPct -gt $b.BusyPct) { 1 } else { -1 })
-    $moot = 0; $unsure = $false
+    $moot = 0; $unsure = $false; $few = $false
+    $odd = $(if ($null -eq $b.OutagesPerDay -or $null -eq $a.OutagesPerDay) { 0 } else { [math]::Min([math]::Abs($a.Outages - $b.OutagesPerDay * $a.Days), [math]::Abs($b.Outages - $a.OutagesPerDay * $b.Days)) })
     foreach ($m in $defs) {
         $key = $m.Key; $name = $m.Name; $calm = $false
         if ($m.Calm -and $null -ne $b.($m.Calm) -and $null -ne $a.($m.Calm) -and ($b.BusyRuns + $a.BusyRuns)) { $key = $m.Calm; $calm = $true; $name += ' (PC not busy)' }
@@ -686,6 +742,7 @@ function Compare-ImpactWindows($b, $a) {
             $score = if (($diff -lt 0) -eq $m.Lower) { 1 } else { -1 }
         }
         $change = if ($score -gt 0) { $m.Good } elseif ($score -lt 0) { $m.Bad } else { 'about the same' }
+        if ($score -and $(if ($m.Key -eq 'OutagesPerDay') { $odd -lt 1.5 } elseif ($m.Key -eq 'UptimePct') { $a.Outages + $b.Outages -lt 3 })) { $change += ', but too few outages to tell'; $score = 0; $few = $true }
         if ($score -and -not $m.Own -and -not $calm) {
             if ($score -eq -$busier) { $change += ", but the PC was $(if ($busier -gt 0) { 'busier' } else { 'less busy' })"; $score = 0; $moot++ }
             elseif (-not $known) { $unsure = $true }
@@ -700,7 +757,7 @@ function Compare-ImpactWindows($b, $a) {
         $f = { param($v) $(if ($null -eq $v) { 'not known' } else { "$v%" }) }
         [void]$rows.Add([pscustomobject]@{ Name = 'Other programs'; Before = (& $f $b.BusyPct); After = (& $f $a.BusyPct); Change = 'of the processor, on average'; Score = 0 })
     }
-    [pscustomobject]@{ Verdict = $verdict; Rows = @($rows); Unsure = $unsure; Moot = $moot }
+    [pscustomobject]@{ Verdict = $verdict; Rows = @($rows); Unsure = $unsure; Moot = $moot; Few = $few }
 }
 # -Only: just the event with that index (the default is all of them).
 function Get-UpgradeImpact([int]$Only = -1) {
@@ -725,6 +782,7 @@ function Get-UpgradeImpact([int]$Only = -1) {
         if ($changed) { $detail = (($changed -join '; ').Substring(0, 1).ToUpper()) + (($changed -join '; ').Substring(1)) + '.' }
         elseif ($cmp.Moot) { $detail = "$((@($cmp.Rows | Where-Object { $_.Change -match ', but the PC was' } | ForEach-Object { "$($_.Name) $($_.Before) -> $($_.After)" })) -join '; '). Other programs used $($before.BusyPct)% of the processor before and $($after.BusyPct)% since, which can explain that." }
         elseif ($cmp.Verdict -ne 'not enough data yet') { $detail = 'No real change in start-up time, freezes, outages or errors.' }
+        if ($cmp.Few) { $n = { param($c) $(if ($c -eq 1) { 'one outage' } elseif ($c) { "$c outages" } else { 'no outage' }) }; $detail += " There was $(& $n $before.Outages) in $($before.Days) days before and $(& $n $after.Outages) in $($after.Days) days since: too few to tell." }
         if ($cmp.Unsure) { $detail += " How busy the PC was wasn't recorded for all of that time, so that could be the reason too." }
         if ($fresh) { $detail = "$detail $(if ($fresh.Count -eq 1) { 'One kind of error is' } else { "$($fresh.Count) kinds of error are" }) new since then (see Upgrade Results).".Trim() }
         if ($nm.Both) { $detail = "$detail $(if ($nm.Count -gt 2) { 'All of them changed within a day, so any of them' } else { 'Both changed within a day, so either' }) could be the reason.".Trim() }
@@ -1075,7 +1133,26 @@ function Send-Toast($title, $text) {
     }
 }
 
-# Phone alerts: a Discord webhook set up in the upgrade tool's Settings. The URL is stored
+# Where phone alerts can go; nothing for an address that is none of these.
+function Get-AlertService([string]$Url) {
+    if ($Url -match '^https://(ptb\.|canary\.)?discord(app)?\.com/api/webhooks/\d+/[\w-]+') { 'Discord' }
+    elseif ($Url -match '^https://api\.telegram\.org/bot\d+:[\w-]+/sendMessage\?chat_id=(-?\d+|@\w+)$') { 'Telegram' }
+    elseif ($Url -match '^https://hooks\.slack\.com/services/[\w/-]+$') { 'Slack' }
+    elseif ($Url -match '^https://ntfy\.[\w.-]+(:\d+)?/[\w-]{1,64}$') { 'ntfy' }
+}
+# What it wants to be sent.
+function New-AlertPost([string]$Url, [string]$From, [string]$Title, [string]$Text) {
+    $to = $Url; $head = "$Title ($env:COMPUTERNAME)"; $u = [uri]$Url
+    $body = $(switch ("$(Get-AlertService $Url)") {
+        'Telegram' { $to = $u.GetLeftPart('Path'); @{ chat_id = ($u.Query -replace '^\?chat_id=', ''); text = "$head`n$Text" } }
+        'Slack' { $esc = { param($t) $t.Replace('&', '&amp;').Replace('<', '&lt;').Replace('>', '&gt;') }; @{ text = "*$(& $esc $head)*`n$(& $esc $Text)" } }
+        'ntfy' { $to = $u.GetLeftPart('Authority'); @{ topic = $u.AbsolutePath.Trim('/'); title = $head; message = $Text } }
+        default { @{ username = $From; content = "**$Title** ($env:COMPUTERNAME)`n$Text" } }
+    })
+    @{ Uri = $to; Method = 'Post'; ContentType = 'application/json; charset=utf-8'; Body = [Text.Encoding]::UTF8.GetBytes(($body | ConvertTo-Json -Compress)); TimeoutSec = 10 }
+}
+
+# Phone alerts: an address set up in the upgrade tool's Settings. It is stored
 # DPAPI-encrypted for this Windows user (ConvertFrom-SecureString), so only this account can read
 # it. Never logged. Same format as the copy in upgrade-gui.ps1 ($alertSrc) -- keep them in step.
 $alertConfigFile = "$env:USERPROFILE\.openclaw\upgrade-tool-alerts.json"
@@ -1087,8 +1164,7 @@ function Send-Alert([string]$event, [string]$title, [string]$text) {
         if ($cfg.events -and $cfg.events.PSObject.Properties[$event] -and -not $cfg.events.$event) { return }
         $url = (New-Object System.Net.NetworkCredential('', (ConvertTo-SecureString "$($cfg.webhook)"))).Password
         [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-        $body = @{ username = 'Gateway watchdog (unofficial)'; content = "**$title** ($env:COMPUTERNAME)`n$text" } | ConvertTo-Json -Compress
-        $null = Invoke-RestMethod -Uri $url -Method Post -ContentType 'application/json; charset=utf-8' -Body ([System.Text.Encoding]::UTF8.GetBytes($body)) -TimeoutSec 10
+        $post = New-AlertPost $url 'Gateway watchdog (unofficial)' $title $text; $null = Invoke-RestMethod @post
         Write-Log "alert sent ($event): $title"
     } catch { Write-Log "alert failed ($event): $($_.Exception.Message)" }
 }
@@ -2264,6 +2340,7 @@ if (Test-Path -LiteralPath $workFile) {
     Send-Toast $title $m; Send-Alert 'upgrades' $title $m
 }
 
+function Save-State { $state | ConvertTo-Json -Depth 5 | Set-Content -Path $stateFile }
 $state = $null
 if (Test-Path $stateFile) {
     try { $state = Get-Content $stateFile -Raw | ConvertFrom-Json } catch { $state = $null }
@@ -2288,6 +2365,33 @@ function Test-NoGatewayYet {
     try { [void](Get-TaskQuick $GatewayTaskName -Stop); $false } catch { "$($_.CategoryInfo.Category)" -eq 'ObjectNotFound' }
 }
 function Test-Gateway([int]$Sec) { try { (Invoke-WebRequest -Uri $gatewayUrl -UseBasicParsing -TimeoutSec $Sec).StatusCode -eq 200 } catch { $false } }
+# The PC has only just started, and its gateway hasn't: waits for it, and sees to its speed until it answers. On 2026-12-31
+# it began 84 seconds after a run had found it down, spent four minutes on the processor's slow cores until the next one,
+# and took 7 minutes for what takes it one. Stops for the upgrade tool.
+function Wait-PcStart([datetime]$Until) {
+    $next = $look = $seen = Get-Date
+    while ((Get-Date) -lt $Until -and -not (Test-Path -LiteralPath $workFile)) {
+        if ((Get-Date) -ge $next -and (Find-GatewayPid)) { Update-GatewaySpeed; $next = (Get-Date).AddSeconds(15) }
+        if ((Test-PortListening) -and (Test-Gateway 10)) { return $true }
+        if ($AutoFix -and (Get-Date) -ge $look -and ($f = Get-StartFailure $seen)) {
+            $seen = $f.At; $go = $f.Passes -and [int]$(if ($state.PSObject.Properties['quickStarts']) { $state.quickStarts }) -lt 3
+            Write-Log "CAUSE (gave-up): $($f.Text)$(if ($go) { ' Starting it again.' })"
+            if ($go) { Start-Sleep -Seconds 3; Start-GatewayAgain }
+            $look = (Get-Date).AddSeconds(5)
+        }
+        Start-Sleep -Seconds 2
+    }
+    $false
+}
+# After it gave up by itself, for a reason that passes. Three times in one outage at most.
+function Start-GatewayAgain {
+    Set-StateValue 'quickStarts' ([int]$(if ($state.PSObject.Properties['quickStarts']) { $state.quickStarts }) + 1); $state.lastRestartAttempt = (Get-Date).ToString('o')
+    try { Start-ScheduledTask -TaskName $GatewayTaskName -ErrorAction Stop } catch { Write-Log "restart invocation failed: $($_.Exception.Message)" }
+}
+function Set-BackUp([string]$Why) {
+    Write-Log "RECOVERED: gateway responding again (was down since $($state.downSince)). $Why"
+    $state.lastKnownUp = $true; $state.downSince = $null; foreach ($k in 'downCause', 'downCauseCode', 'autoFixed', 'pcStart', 'quickStarts') { Set-StateValue $k $null }
+}
 $probeAt = [Diagnostics.Stopwatch]::StartNew()
 $up = Test-Gateway 10
 if (-not $up -and $SlowProbeSec -gt 0 -and (Test-PortListening)) {
@@ -2431,7 +2535,7 @@ if ($up) {
     $state.downSince = $null
     $state.lastRestartAttempt = $null
     $state.lastAlertSent = $null
-    foreach ($k in 'downCause', 'downCauseCode', 'autoFixed') { Set-StateValue $k $null }
+    foreach ($k in 'downCause', 'downCauseCode', 'autoFixed', 'pcStart', 'quickStarts') { Set-StateValue $k $null }
     Set-StateValue 'staleLockPid' 0
 
     # Pre-emptive restart (opt-in): a gateway that has been struggling for $preempt minutes in a row
@@ -2588,7 +2692,7 @@ if ($up) {
             }
         }
     } catch { Write-Log "backup check failed: $($_.Exception.Message)" }
-    Set-StateValue 'noGatewayYet' $false
+    Set-StateValue 'noGatewayYet' $false; Set-StateValue 'lastUp' $now.ToString('o')
 } elseif (Test-NoGatewayYet) {
     if (-not ($state.PSObject.Properties['noGatewayYet'] -and $state.noGatewayYet)) {
         Write-Log "WAITING: OpenClaw isn't set up on this PC yet, so there's no gateway to watch. The upgrade tool can install it."
@@ -2611,21 +2715,37 @@ if ($up) {
     # Why it's down, in plain words: logged when it changes, and put in the alerts.
     $cause = $null
     try { $cause = Get-DownCause $lh; try { $cause = Add-DownHints $cause $downSince } catch { Write-Log "cause check failed: $($_.Exception.Message)" } } catch { Write-Log "cause check failed: $($_.Exception.Message)" }
-    if ($firstFailure) { foreach ($k in 'downCause', 'downCauseCode', 'autoFixed') { Set-StateValue $k $null } }
+    # It began, and gave up by itself. Not one from before it last answered.
+    $gaveUp = $null
+    if ($cause -and $cause.Code -in 'not-running', 'stale-lock') {
+        $after = $downSince.AddMinutes(-10); if ($state.PSObject.Properties['lastUp'] -and $state.lastUp -and [datetime]$state.lastUp -gt $after) { $after = [datetime]$state.lastUp }
+        $gaveUp = Get-StartFailure $after; if ($gaveUp) { $cause.Text = "$($gaveUp.Text) $($cause.Text.Substring(0, 1).ToUpper())$($cause.Text.Substring(1))" }
+    }
+    if ($firstFailure) { foreach ($k in 'downCause', 'downCauseCode', 'autoFixed', 'pcStart', 'quickStarts') { Set-StateValue $k $null } }
+    $pcStart = $null
+    if ($firstFailure -and $PcStartWaitSec -gt 0) { $pcStart = @(Get-SignIns (($pcStartMin + 5) / 1440) | Where-Object { ($now - $_).TotalMinutes -lt $pcStartMin })[-1] }
+    if ($pcStart) {
+        Write-Log "PC START: the PC had only just started (sign-in at $($pcStart.ToString('HH:mm:ss'))), and the gateway starts after it."
+        Set-StateValue 'pcStart' $pcStart.ToString('s')
+        if ($cause -and $cause.Code -in 'not-running', 'stale-lock', 'launching', 'starting') { Set-StateValue 'downCause' 'the PC had only just started.' }
+    }
     if ($cause) {
         $prevCode = if ($state.PSObject.Properties['downCauseCode']) { "$($state.downCauseCode)" } else { '' }
-        if ($cause.Code -ne $prevCode) { Write-Log "CAUSE ($($cause.Code)): $($cause.Text)" }
-        Set-StateValue 'downCauseCode' $cause.Code
-        if (-not ($state.PSObject.Properties['downCause'] -and $state.downCause)) { Set-StateValue 'downCause' $cause.Text }
+        $code = "$($cause.Code)$(if ($gaveUp) { $gaveUp.At.ToString(' HH:mm:ss') })"
+        if ($code -ne $prevCode) { Write-Log "CAUSE ($(if ($gaveUp) { 'gave-up' } else { $cause.Code })): $($cause.Text)" }
+        Set-StateValue 'downCauseCode' $code
+        if ($gaveUp -or -not ($state.PSObject.Properties['downCause'] -and $state.downCause)) { Set-StateValue 'downCause' $cause.Text }
     }
-    if ($firstFailure) {
+    # After the PC's start only once it's taking too long: until then there's nothing to find out.
+    $alertNow = $downMin -ge $alertAfterMin -and -not $state.lastAlertSent
+    if (($firstFailure -and -not $pcStart) -or ($alertNow -and $state.pcStart)) {
         try {
-            $snap = New-GatewaySnapshot 'first failed probe of this outage (watchdog)' $false
+            $snap = New-GatewaySnapshot "$(if ($firstFailure) { 'first failed probe of this outage' } else { 'the PC started, but the gateway is still down' }) (watchdog)" $false
             if ($snap) { Write-Log "snapshot saved: $snap" }
         } catch { Write-Log "snapshot failed: $($_.Exception.Message)" }
     }
 
-    if ($downMin -ge $alertAfterMin -and -not $state.lastAlertSent) {
+    if ($alertNow) {
         Write-Log "Sending down-alert toast."
         if ($cause) {
             Send-Toast 'OpenClaw gateway DOWN' ("Down {0:N0}+ min: {1}" -f $downMin, $cause.Text)
@@ -2737,7 +2857,11 @@ if ($up) {
         } catch { Write-Log "stuck-gateway check failed: $($_.Exception.Message)" }
     }
 
-    if ($downMin -ge $restartAfterMin -and $canRestart) {
+    $tries = [int]$(if ($state.PSObject.Properties['quickStarts']) { $state.quickStarts })
+    if ($AutoFix -and $gaveUp -and $gaveUp.Passes -and $tries -lt 3 -and (-not $state.lastRestartAttempt -or $gaveUp.At -gt [datetime]$state.lastRestartAttempt)) {
+        Write-Log "AUTOFIX: started the gateway again right away, because what stopped it can have passed."
+        Start-GatewayAgain; Update-GatewaySpeed 20
+    } elseif ($downMin -ge $restartAfterMin -and $canRestart) {
         Write-Log "Attempting automatic restart via '$GatewayTaskName' scheduled task (non-blocking)."
         Send-Toast 'OpenClaw gateway' 'Attempting automatic restart...'
         try {
@@ -2753,15 +2877,21 @@ if ($up) {
     # Not gone, only too busy to answer in time: asked again right away. Otherwise a moment like that counts as an
     # outage until the next run, five minutes or more.
     if ($firstFailure -and $AskAgainSec -gt 0 -and $cause -and $cause.Code -eq 'frozen' -and (Test-PortListening) -and (Test-Gateway $AskAgainSec)) {
-        Write-Log "RECOVERED: gateway responding again (was down since $($state.downSince)). It was only too busy to answer."
-        $state.lastKnownUp = $true; $state.downSince = $null; foreach ($k in 'downCause', 'downCauseCode', 'autoFixed') { Set-StateValue $k $null }
+        Set-BackUp 'It was only too busy to answer.'
     }
-    # Down only just now, or the PC has just started: a gateway that shows up in the next moments gets full
+    # The PC has just started, or it's down only just now: a gateway that shows up in the next moments gets full
     # speed for its whole start-up, not from the next run on.
-    if ($downMin -lt $alertAfterMin) { Update-GatewaySpeed 45 }
+    if ($pcStart -and -not $state.lastKnownUp) {
+        # The upgrade tool can have started with Windows too, and writes to the same files: not kept waiting for that long.
+        Save-State; $mutex.ReleaseMutex(); $came = $false
+        try { $came = Wait-PcStart $now.AddSeconds($PcStartWaitSec) } finally { try { [void]$mutex.WaitOne() } catch [System.Threading.AbandonedMutexException] {} }
+        $was = $state; try { $state = Get-Content $stateFile -Raw | ConvertFrom-Json } catch {}
+        foreach ($k in 'speedKey', 'speedError', 'lastRestartAttempt', 'quickStarts') { if ($was.PSObject.Properties[$k]) { Set-StateValue $k $was.$k } }
+        if ($came) { Set-BackUp 'It started with the PC.' }
+    } elseif ($downMin -lt $alertAfterMin) { Update-GatewaySpeed 45 }
 }
 
-$state | ConvertTo-Json -Depth 5 | Set-Content -Path $stateFile
+Save-State
 
 } finally {
     $mutex.ReleaseMutex()

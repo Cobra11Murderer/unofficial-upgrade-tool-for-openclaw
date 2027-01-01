@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { afterEach, test } from 'node:test';
 import { answerWith, runJob, setup } from './setup.mjs';
@@ -53,4 +54,26 @@ test('a backup folder that cannot be made is a failed backup, not a crash', asyn
 test('an older OpenClaw that lacks an option of the backup still gets one', async () => {
   const j = await run({ backup: 'old' }, 'backup');
   assert.equal(j.outcome, 'done', j.message); assert.equal(t.calls().filter(c => c.startsWith('backup create')).length, 2);
+});
+
+// What a backup that is ended leaves behind holds keys: half an archive, and a copy of the settings and databases.
+const left = () => [path.join(t.dir, 'backups'), os.tmpdir()].flatMap(d => fs.readdirSync(d)).filter(n => /^\.?openclaw-backup-/.test(n));
+test('a backup that takes too long is ended, and nothing of it is left', async () => {
+  const { limits } = await import('../lib/job.mjs'), usual = limits.backup; limits.backup = 2500;
+  let made; const j = await run({ backup: 'hangs' }, 'backup', {}, (job, t) => { const look = setInterval(() => { if (t.read().hangs) { made = fs.existsSync(t.read().hangs); clearInterval(look); } }, 50); });
+  limits.backup = usual; assert.equal(j.outcome, 'failed'); assert.match(j.message, /it wasn't done after/); assert.equal(made, true); assert.deepEqual(left(), []);
+});
+test('nor of one that is cancelled', async () => {
+  const j = await run({ backup: 'hangs' }, 'backup', {}, (job, t) => { const look = setInterval(() => { if (t.read().hangs) { clearInterval(look); job.cancel(); } }, 50); });
+  assert.equal(j.outcome, 'cancelled', j.message); assert.deepEqual(left(), []);
+});
+test('only what is of that time goes, and nothing while another backup is at work', async () => {
+  t = await setup(); const { removeCutOff } = await import('../lib/job.mjs'), { DatabaseSync } = await import('node:sqlite'), dir = path.join(t.dir, 'backups'), id = '-1c8c-4143-aa87-29778ef8383a';
+  const names = [`openclaw-backup-owned-aaaaaaaa${id}`, `openclaw-backup-retired-bbbbbbbb${id}`, 'openclaw-backup-of-mine', `openclaw-backup-owned-aaaaaaaa${id}-2`];
+  fs.mkdirSync(path.join(dir, '.openclaw-backup-publish-x'), { recursive: true }); fs.writeFileSync(path.join(dir, 'my-openclaw-backup.tar.gz'), 'x');
+  for (const n of names) { fs.mkdirSync(path.join(os.tmpdir(), n)); fs.writeFileSync(path.join(os.tmpdir(), n, 'config-0'), 'keys'); } fs.writeFileSync(path.join(os.tmpdir(), names[1], 'owner.sqlite'), '');
+  assert.deepEqual(await removeCutOff(dir, 0, Date.now() - 3600000), [], 'too new'); assert.deepEqual(await removeCutOff(dir, Date.now() + 3600000), [], 'too old'); assert.equal(left().length, 5);
+  const d = new DatabaseSync(path.join(os.tmpdir(), names[0], 'owner.sqlite')); d.exec('BEGIN EXCLUSIVE');
+  assert.deepEqual((await removeCutOff(dir, 0)).map(p => path.basename(p)), [names[1]]); d.exec('ROLLBACK'); d.close();
+  assert.deepEqual((await removeCutOff(dir, 0)).map(p => path.basename(p)), [names[0], '.openclaw-backup-publish-x']); assert.deepEqual(left().sort(), names.slice(2).sort()); assert.ok(fs.existsSync(path.join(dir, 'my-openclaw-backup.tar.gz')));
 });

@@ -72,6 +72,25 @@ function Remove-Tree([string]$Path) {
     & cmd.exe /c rd /s /q "\\?\$full" 2>$null | Out-Null
     if (Test-Path -LiteralPath $full) { Remove-Item -LiteralPath $full -Recurse -Force -ErrorAction SilentlyContinue }
 }
+# What backups that were cut off left behind, made between the two times: half an archive in the backup folder, and in
+# the Temp folder a copy of OpenClaw's settings and databases, with the keys in them. OpenClaw tidies up after itself,
+# but not when it finds a file there that it doesn't know (2026.12.25: one of its own). A backup that is still at work
+# keeps its files open, and isn't listed.
+function Get-CutOffBackups([string]$BackupDir, [datetime]$Since, [datetime]$Before) {
+    $all = @(Get-ChildItem -LiteralPath $BackupDir -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue)
+    $all += @(Get-ChildItem -LiteralPath ([IO.Path]::GetTempPath()) -Directory -Force -Filter 'openclaw-backup-*' -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^openclaw-backup-(owned|retired)-([a-zA-Z0-9]{6}|[\da-f]{8}(-[\da-f]{4}){3}-[\da-f]{12})$' })
+    foreach ($d in $all) {
+        if (($d.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $d.CreationTime -lt $Since -or $d.CreationTime -gt $Before) { continue }
+        try { foreach ($f in 'owner.sqlite', 'archive.tar.gz.tmp') { $p = Join-Path $d.FullName $f; if (Test-Path -LiteralPath $p) { [IO.File]::Open($p, 'Open', 'ReadWrite', 'None').Dispose() } }; $d } catch {}
+    }
+}
+# The same for the backup that was just ended. Windows can take a moment to let go of its files.
+function Remove-CutOffBackup([string]$BackupDir, [datetime]$Since) {
+    for ($i = 0; $i -lt 5; $i++) {
+        if ($i) { Start-Sleep -Milliseconds 400 }
+        foreach ($d in @(Get-CutOffBackups $BackupDir $Since ([datetime]::MaxValue))) { & cmd.exe /d /c rd /s /q "\\?\$($d.FullName)" 2>$null | Out-Null }
+    }
+}
 # Runs openclaw with its output in files: it can leave a child process behind that would hold a pipe
 # open for ever.
 function Invoke-OpenClaw([string]$ArgsLine, [int]$TimeoutSec) {
@@ -307,8 +326,7 @@ try {
     try {
         if ((Test-Path -LiteralPath $BackupDir) -and -not (Test-Path -LiteralPath $BackupDir -PathType Container)) { throw "$BackupDir is a file, not a folder" }
         New-Item -ItemType Directory -Force -Path $BackupDir | Out-Null
-        # Half an archive each, from backups that were cut off.
-        Get-ChildItem -LiteralPath $BackupDir -Directory -Force -Filter '.openclaw-backup-publish-*' -ErrorAction SilentlyContinue | Where-Object { $_.CreationTime -lt $start.AddDays(-1) -and $_.LastWriteTime -lt $start.AddDays(-1) } | ForEach-Object { & cmd.exe /d /c rd /s /q "\\?\$($_.FullName)" 2>$null | Out-Null }
+        Get-CutOffBackups $BackupDir ([datetime]::MinValue) $start.AddDays(-1) | ForEach-Object { & cmd.exe /d /c rd /s /q "\\?\$($_.FullName)" 2>$null | Out-Null }
         # A backup needs room for itself and, while it's checked, for its unpacked contents.
         $last = @(Get-Backups $BackupDir)[0]
         $need = [math]::Max(2GB, $(if ($last) { $last.Length * 8 } else { 0 }))
@@ -318,7 +336,7 @@ try {
         $r = Invoke-OpenClaw "backup create --output `"$BackupDir`" --verify --json$(Get-BackupOptions)" 2700
         $m = [regex]::Match($r.Out, '"archivePath":\s*"((?:[^"\\]|\\.)*)"')
         $file = $(if ($m.Success) { $m.Groups[1].Value -replace '\\\\', '\' } else { '' })
-        if ($r.ExitCode -ne 0 -or -not $file -or -not (Test-Path -LiteralPath $file)) { throw (Get-Reason $r) }
+        if ($r.ExitCode -ne 0 -or -not $file -or -not (Test-Path -LiteralPath $file)) { Remove-CutOffBackup $BackupDir $start; throw (Get-Reason $r) }
         $size = (Get-Item -LiteralPath $file).Length
         Say ("Saved {0} ({1:N0} MB)." -f $file, ($size / 1MB))
         if ($cfg.test) {

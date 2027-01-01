@@ -14,7 +14,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources/tool"
 sed "s/@VERSION@/$version/g" "$here/app/Info.plist" > "$app/Contents/Info.plist"
 cp "$here/app/launch" "$app/Contents/MacOS/launch"
 cp "$here/app/AppIcon.icns" "$app/Contents/Resources/"
-cp -R "$here/lib" "$here/ui" "$here/package.json" "$here/openclaw-upgrade-tool.mjs" "$here/../LICENSE" "$app/Contents/Resources/tool/"
+cp -R "$here/lib" "$here/ui" "$here/package.json" "$here/openclaw-upgrade-tool.mjs" "$here/install.sh" "$here/../LICENSE" "$app/Contents/Resources/tool/"
 find "$app" -type d -exec chmod 755 {} +; find "$app" -type f -exec chmod 644 {} +
 chmod 755 "$app/Contents/MacOS/launch" "$app/Contents/Resources/tool/openclaw-upgrade-tool.mjs"
 base="$out/OpenClawUpgradeTool-mac-$version"

@@ -30,6 +30,13 @@ sh -c "$command" || fail "installing it again"
 [ -x "$app/Contents/MacOS/launch" ] || fail "the app is gone"
 ls /Applications | grep "Upgrade Tool"
 
+say "The same without GitHub's list, which has no answer left for an address that asked too often"
+if curl -fsSL -o /dev/null "https://github.com/Cobra11Murderer/unofficial-upgrade-tool-for-openclaw/releases/download/v$version/SHA256SUMS-mac.txt"; then
+  node -e 'require("http").createServer((q, a) => { a.statusCode = 403; a.end("{}"); }).listen(18099, "127.0.0.1")' & busy=$!
+  sleep 2; rm -rf "$app"; OCUT_GITHUB_URL=http://127.0.0.1:18099 sh mac/install.sh || { kill $busy; fail "installing without the list"; }
+  kill $busy; [ "$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")" = "$version" ] || fail "that isn't the newest release"
+else case $version in 1.27.* | 1.28.*) echo "This release has no list of checksums yet." ;; *) fail "the release has no SHA256SUMS-mac.txt" ;; esac; fi
+
 say "Opening it, on a Mac without OpenClaw"
 open "$app"
 for _ in $(seq 1 60); do [ -s "$window" ] && break; sleep 1; done

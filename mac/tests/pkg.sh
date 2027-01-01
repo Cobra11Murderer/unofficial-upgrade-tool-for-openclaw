@@ -71,6 +71,26 @@ node -e 'const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8"
   fetch(`${at}/api/hello`, { headers }).then(r => r.json()).then(async h => { console.log("The window answers:", h.tool, h.version); await fetch(`${at}/api/quit`, { method: "POST", headers, body: "{}" }); process.exit(h.version === process.argv[2] ? 0 : 1); }).catch(e => { console.error(e); process.exit(1); })' "$window" "$version" || fail "the window"
 for _ in $(seq 1 20); do [ -e "$window" ] || break; sleep 1; done
 
+say "The app updates itself from its window"
+# As if it were an older version, opened the way Finder does it. The one it gets is the one built here.
+mark="$app/Contents/Resources/tool/package.json"; sed "s/\"version\": *\"$version\"/\"version\": \"0.9.0\"/" "$mark" > "$work/package.json"; cat "$work/package.json" > "$mark"
+open --env OCUT_GITHUB_URL="$(cat "$work/at")" "$app"
+for _ in $(seq 1 60); do [ -s "$window" ] && break; sleep 1; done
+[ -s "$window" ] || { picture noopen2; fail "the older app didn't open its window"; }
+sleep 5; picture older
+node -e 'const fs = require("fs"), read = () => JSON.parse(fs.readFileSync(process.argv[1], "utf8")), wait = ms => new Promise(r => setTimeout(r, ms));
+  const ask = (w, what, method = "POST") => fetch(`http://127.0.0.1:${w.port}/api/${what}`, { method, headers: { Cookie: `ocut=${w.key}`, Origin: `http://127.0.0.1:${w.port}`, "Content-Type": "application/json" }, body: method === "POST" ? "{}" : undefined }).then(r => r.json());
+  (async () => {
+    const old = read(), was = await ask(old, "hello", "GET"), said = await ask(old, "updatetool"); console.log("The window of", was.version, "says:", JSON.stringify(said));
+    if (was.version !== "0.9.0" || !said.ok) process.exit(1);
+    for (let i = 0; i < 60; i++) { await wait(1000); try { const w = read(); if (w.key === old.key) continue; const h = await ask(w, "hello", "GET"); console.log("Now there is one of", h.version); await wait(5000); process.exit(h.version === process.argv[2] ? 0 : 1); } catch {} }
+    console.log("No other window came."); process.exit(1);
+  })();' "$window" "$version" || { picture noupdate; cat "$HOME/Library/Application Support/OpenClaw Upgrade Tool/window.log"; fail "updating itself"; }
+picture updated
+installed "the app, after it has updated itself"
+node -e 'const w = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")), at = `http://127.0.0.1:${w.port}`; fetch(`${at}/api/quit`, { method: "POST", headers: { Cookie: `ocut=${w.key}`, Origin: at, "Content-Type": "application/json" }, body: "{}" }).then(() => process.exit(0))' "$window"
+for _ in $(seq 1 20); do [ -e "$window" ] || break; sleep 1; done
+
 say "What macOS says to it after a download with a browser"
 # Only shows it. The answer is up to a window of the system's, which nobody clicks here.
 spctl --status || sudo spctl --global-enable || true

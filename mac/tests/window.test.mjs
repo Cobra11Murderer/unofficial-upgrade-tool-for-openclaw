@@ -59,6 +59,18 @@ test("the dashboard's key is not kept or shown", async () => {
   const all = fs.readdirSync(process.env.OCUT_DATA, { recursive: true }).map(f => path.join(process.env.OCUT_DATA, f)).filter(f => fs.statSync(f).isFile()).map(f => fs.readFileSync(f, 'utf8')).join('');
   assert.doesNotMatch(all, /very-secret/);
 });
+test('a backup is put back from the page, after a look at what to know', async () => {
+  const name = '2026-12-30T10-00-00.000-06-00-openclaw-backup.tar.gz';
+  await open(); const b = path.join(t.dir, 'backups'); fs.mkdirSync(b); fs.writeFileSync(path.join(b, name), 'x'); fs.writeFileSync(path.join(t.dir, '.openclaw', 'openclaw.json'), 'today');
+  const look = JSON.parse((await ask('POST', '/api/checkrestore', { body: { name } })).text); assert.ok(look.checks.length > 3 && look.checks.every(c => c.level !== 'stop'), JSON.stringify(look));
+  assert.equal(JSON.parse((await ask('POST', '/api/checkrestore', { body: { name: '../state.json' } })).text).checks[0].level, 'stop');
+  for (const bad of [{}, { name: '../state.json' }, { name: `${name}/..` }]) assert.equal((await ask('POST', '/api/restore', { body: bad })).status, 500); assert.equal(w.job, null);
+  assert.equal(JSON.parse((await ask('POST', '/api/restore', { body: { name } })).text).started, true);
+  assert.equal((await ask('POST', '/api/deletebackup', { body: { name } })).status, 500, 'not while it is being put back'); await w.job.done;
+  assert.equal(w.job.outcome, 'done', w.job.message); assert.equal(fs.readFileSync(path.join(t.dir, '.openclaw', 'openclaw.json'), 'utf8'), 'then');
+  assert.equal((await ask('POST', '/api/deletebackup', { body: { name: '../state.json' } })).status, 500); assert.ok(fs.existsSync(path.join(b, name)));
+  assert.equal((await ask('POST', '/api/deletebackup', { body: { name } })).status, 200); assert.ok(!fs.existsSync(path.join(b, name)));
+});
 test('the window is found again while it is open, and ends by itself when its page is gone', async () => {
   await open({}, { idleMs: 1500 });
   const { openWindow } = await import('../lib/server.mjs'), file = path.join(process.env.OCUT_DATA, 'window.json');
@@ -67,4 +79,17 @@ test('the window is found again while it is open, and ends by itself when its pa
   await w.whenClosed;
   assert.ok(!fs.existsSync(file)); assert.equal(await openWindow(), '');
   fs.writeFileSync(file, '{broken'); assert.equal(await openWindow(), '');
+});
+
+test('a newer version of this tool is only news once there is one for macOS', async () => {
+  const { ownApps } = await import('../lib/server.mjs'); assert.equal(ownApps(), '', 'not an app');
+  const hello = async files => {
+    t = await setup(); t.web.tool = 'v99.0.0'; if (files) t.web.toolFiles = files; w = await (await import('../lib/server.mjs')).serve();
+    let events = ''; const q = http.get({ host: '127.0.0.1', port: w.port, path: '/api/events', headers: { Cookie: `ocut=${w.key}` } }, a => a.on('data', d => { events += d; })); q.on('error', () => {});
+    await until(() => /event: status/.test(events), 'the status'); await new Promise(r => setTimeout(r, 200)); q.destroy();
+    const no = await ask('POST', '/api/updatetool', { body: {} }); assert.equal(no.status, 500); assert.match(no.text, /isn't an app/); w.close(); w = null; await t.end(); t = null;
+    return events;
+  };
+  assert.match(await hello(), /"newTool":"99\.0\.0"|event: newtool\ndata: "99\.0\.0"/);
+  assert.doesNotMatch(await hello([{ name: 'OpenClawUpgradeTool-Setup-99.0.0.exe' }]), /99\.0\.0/);
 });
